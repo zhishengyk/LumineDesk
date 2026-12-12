@@ -1,6 +1,7 @@
 using LumineDesk.Core.Agent;
 using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
+using LumineDesk.Platform.Windows.Imaging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LumineDesk.Platform.Windows.Tests.Simulation;
@@ -13,7 +14,7 @@ public class SimulationTests
     public void SimulatedEnvironment_ProducesFramesWithoutWindow()
     {
         var factory = new Win32GameEnvironmentFactory(SystemClock.Instance, NullLoggerFactory.Instance);
-        using var environment = factory.Create(new GameEnvironmentRequest(0, CaptureMode.Wgc, 0, Simulated: true));
+        using var environment = factory.Create(new GameEnvironmentRequest(0, CaptureMode.Wgc, 0, Simulated: true, JpegQuality: 72));
 
         Assert.Null(environment.Window.Validate());
         Assert.Equal(environment.Window.Handle, environment.Window.GetForegroundWindow());
@@ -24,8 +25,11 @@ public class SimulationTests
         {
             Assert.Equal(1920, first.Width);
             Assert.Equal(1080, first.Height);
-            var encoded = environment.Encoder.Encode(first, FrameSize.Parse("1280x720"));
+            var size = FrameSize.Parse("1280x720");
+            var encoded = environment.Encoder.Encode(first, size);
             Assert.True(encoded.Jpeg.Length > 0);
+            using var reference = new FrameEncoder(72);
+            Assert.Equal(reference.Encode(first, size).Jpeg, encoded.Jpeg);
             before = environment.Encoder.ComputeSignature(first);
         }
 

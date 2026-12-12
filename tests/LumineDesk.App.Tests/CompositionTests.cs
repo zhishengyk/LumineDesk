@@ -390,6 +390,15 @@ public class CompositionTests
         Assert.Equal(180, current.ActionContinuity.MaxExtensionMs);
         Assert.False(advanced.HasModified);
 
+        // 质量随截图设置保存，可单独还原为原版质量。
+        Assert.Equal(95, advanced.JpegQuality);
+        advanced.JpegQuality = 72;
+        Assert.Equal(72, current.Capture.JpegQuality);
+        Assert.True(advanced.Modified[nameof(AdvancedSettingsViewModel.JpegQuality)]);
+        advanced.ResetCommand.Execute(nameof(AdvancedSettingsViewModel.JpegQuality));
+        Assert.Equal(95, current.Capture.JpegQuality);
+        Assert.False(advanced.HasModified);
+
         // 无效分辨率不写入；截图方式不提供 WGC HDR。
         advanced.FrameSize = "abc";
         Assert.NotNull(advanced.FrameSizeError);

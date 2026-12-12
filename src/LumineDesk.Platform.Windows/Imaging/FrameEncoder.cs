@@ -8,7 +8,7 @@ namespace LumineDesk.Platform.Windows.Imaging;
 
 /// <summary>
 /// 模型输入的预处理（原版 <c>process_frame</c>）与交接用的画面签名（原版 <c>continuity_observation</c>），
-/// 缩放、颜色转换和 JPEG 编码全部使用本地裁剪编译的 OpenCV。
+/// 缩放与颜色转换使用本地裁剪编译的 OpenCV。实机直接将缩放后的 BGR 编码为传输用 JPEG。
 /// <para>
 /// 原版先缩放 BGRA，再对小图转为 BGR；各通道独立计算，与整帧先转 BGR 的结果相同。
 /// 原帧只包装为 Mat，不复制像素；中间图像复用，不为每帧分配。
@@ -34,6 +34,9 @@ public sealed class FrameEncoder : IFrameEncoder, IDisposable
     /// <summary>独立的签名工作区，允许动作线程与推理线程并行处理。</summary>
     private readonly OpenCvWorkspace _signatureWorkspace;
 
+    /// <summary>指定输出质量时使用的会话级编码器，在编码锁内复用。</summary>
+    private readonly TurboJpegEncoder? _jpeg;
+
     /// <summary>是否已释放工作区；分别在两把锁内检查。</summary>
     private bool _disposed;
 
@@ -52,6 +55,26 @@ public sealed class FrameEncoder : IFrameEncoder, IDisposable
         }
     }
 
+    /// <summary>直接按传输质量编码，保留无参构造的原版行为。</summary>
+    public FrameEncoder(int jpegQuality) : this()
+    {
+        // 质量 95 继续走原生 OpenCV 路径，保持原版逐字节输出。
+        if (jpegQuality == CaptureSettings.DefaultJpegQuality)
+        {
+            return;
+        }
+
+        try
+        {
+            _jpeg = new TurboJpegEncoder(jpegQuality);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
     /// <inheritdoc />
     /// <exception cref="ArgumentException">帧不是本平台的截图帧。</exception>
     public EncodedFrame Encode(IFrameLease frame, FrameSize target)
@@ -64,14 +87,24 @@ public sealed class FrameEncoder : IFrameEncoder, IDisposable
 
             // 1. 缩小到目标尺寸（不放大），再转为 BGR。
             var started = Stopwatch.GetTimestamp();
-            Preprocess(pixels, width, height, out _, out _);
+            Preprocess(pixels, width, height, out var bgr, out var stride);
             var resizeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
-            // 2. JPEG 编码，参数与 cv2.imencode(".jpg") 的默认值相同（质量 95）。
+            // 2. 只编码一次。BGR 由 OpenCV 工作区持有，在锁释放前读取。
             started = Stopwatch.GetTimestamp();
-            Check(OpenCvNative.Encode(_encodeWorkspace, out var data, out var length), _encodeWorkspace);
-            var jpeg = new byte[length];
-            Marshal.Copy(data, jpeg, 0, length);
+            byte[] jpeg;
+            if (_jpeg is null)
+            {
+                Check(OpenCvNative.Encode(_encodeWorkspace, out var data, out var length), _encodeWorkspace);
+                jpeg = new byte[length];
+                Marshal.Copy(data, jpeg, 0, length);
+            }
+            else
+            {
+                jpeg = _jpeg.Encode(bgr, width, checked((int)stride), height);
+                GC.KeepAlive(_encodeWorkspace);
+            }
+
             var encodeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             return new EncodedFrame(jpeg, width, height, resizeMs, encodeMs);
         }
@@ -129,6 +162,7 @@ public sealed class FrameEncoder : IFrameEncoder, IDisposable
             }
 
             _disposed = true;
+            _jpeg?.Dispose();
             _encodeWorkspace.Dispose();
             _signatureWorkspace.Dispose();
         }

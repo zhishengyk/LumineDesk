@@ -9,6 +9,7 @@
       "dataDirectory": "执行记录目录",
       "dataMaxRuns": "保留执行记录数（0 表示不限）",
       "frameSize": "发送画面尺寸",
+      "jpegQuality": "JPEG 质量（1～100）",
       "group": {
         "action": "动作",
         "capture": "画面",

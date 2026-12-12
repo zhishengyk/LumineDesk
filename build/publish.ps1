@@ -7,7 +7,7 @@
       self-contained       自带 .NET 10 运行时，目标机器不需要安装 .NET；单文件内容压缩。
       framework-dependent  不带运行时，目标机器需要安装 .NET 10 桌面运行时（Microsoft.WindowsDesktop.App 10）。
     本地裁剪编译的 OpenCV 原生库打进单文件，首次运行时解压到 %TEMP%\.net\LumineDesk\。
-    对应许可证与构建清单位于 ThirdParty\OpenCV\。
+    原生依赖说明位于 ThirdParty\OpenCV\ 和 ThirdParty\TurboJpeg\。
     Windows SDK 的 WinRT 投影（Microsoft.Windows.SDK.NET.dll，约 25 MB）发布时只保留用到的部分（约 0.1 MB），
     其他程序集不裁剪（见 LumineDesk.App.csproj）。ILLink 只支持自带运行时的发布，所以先发布 self-contained 并导出
     裁剪后的投影，framework-dependent 用它替换；只打 framework-dependent 包时也会先在临时目录发布一次 self-contained。
@@ -115,6 +115,11 @@ try {
         foreach ($notice in Get-ChildItem -LiteralPath $nativeDirectory -File | Where-Object { $_.Extension -in '.txt', '.json' }) {
             if (-not (Test-Path -LiteralPath (Join-Path $target "ThirdParty/OpenCV/$($notice.Name)"))) {
                 throw "发布结果缺少 OpenCV 许可证或构建清单：$($notice.Name)"
+            }
+        }
+        foreach ($notice in 'LICENSE.md', 'README.ijg', 'README.md') {
+            if (-not (Test-Path -LiteralPath (Join-Path $target "ThirdParty/TurboJpeg/$notice"))) {
+                throw "发布结果缺少 TurboJPEG 许可说明：$notice"
             }
         }
     }

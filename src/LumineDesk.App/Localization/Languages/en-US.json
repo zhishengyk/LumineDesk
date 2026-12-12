@@ -9,6 +9,7 @@
       "dataDirectory": "Run records folder",
       "dataMaxRuns": "Run records to keep (0 = unlimited)",
       "frameSize": "Frame size",
+      "jpegQuality": "JPEG quality (1–100)",
       "group": {
         "action": "Actions",
         "capture": "Capture",

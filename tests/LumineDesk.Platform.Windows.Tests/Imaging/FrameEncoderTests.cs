@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using LumineDesk.Core.Configuration;
 using LumineDesk.Platform.Windows.Capture;
 using LumineDesk.Platform.Windows.Imaging;
+using OpenCvSharp;
 
 namespace LumineDesk.Platform.Windows.Tests.Imaging;
 
@@ -20,6 +21,39 @@ public sealed class FrameEncoderTests : IDisposable
 
     /// <summary>对照用的 OpenCV 实现。</summary>
     private readonly OpenCvFrameEncoder _opencv = new();
+
+    /// <summary>与独立 OpenCV 从原始 BGR 一次编码的结果逐字节对比，防止先编码再转码。</summary>
+    [Theory]
+    [InlineData(1280, 720, 72)]
+    [InlineData(1920, 1080, 72)]
+    [InlineData(1280, 720, 95)]
+    [InlineData(1280, 720, 1)]
+    [InlineData(1280, 720, 100)]
+    public void EncodesDirectlyAtRequestedQuality(int width, int height, int quality)
+    {
+        using var frame = TestFrames.Pattern(_pool, width, height);
+        var size = FrameSize.Parse("1280x720");
+        using var encoder = new FrameEncoder(quality);
+        var result = encoder.Encode(frame, size);
+        Assert.Equal((1280, 720), (result.Width, result.Height));
+
+        var pixels = _opencv.PreprocessedPixels(frame, size);
+        using var bgr = Mat.FromPixelData(720, 1280, MatType.CV_8UC3, pixels);
+        Cv2.ImEncode(".jpg", bgr, out var expected, new ImageEncodingParam(ImwriteFlags.JpegQuality, quality));
+        Assert.NotEmpty(expected);
+
+        // 复用压缩缓冲后，前一帧仍然可供网络线程使用。
+        using var next = TestFrames.Solid(_pool, 640, 360, 77);
+        encoder.Encode(next, size);
+        Assert.Equal(expected, result.Jpeg);
+    }
+
+    /// <summary>防止无效质量传给原生库。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(101)]
+    public void RejectsInvalidQuality(int quality) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FrameEncoder(quality));
 
     /// <summary>游戏窗口尺寸 × 模型输入尺寸：恰好一半、非整数比例、窗口化（客户区不规则）、不缩放、源图比目标小。</summary>
     public static IEnumerable<object[]> Cases() =>

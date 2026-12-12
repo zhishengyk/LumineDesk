@@ -34,3 +34,5 @@ Genshin Impact running in a 1080p window with 720p output.
 3. Click **Start and switch to game** and use the overlay to follow the AI's progress.
 
 Keep the game in the foreground while the AI is running. Press `Ctrl + F11` to toggle the overlay or `Ctrl + F12` to stop the session.
+
+In **Advanced parameters → Capture**, set **JPEG quality** from 1 to 100. The default of 95 preserves the original output. Try 72 to reduce upload size. The client encodes each frame once, directly from preprocessed pixels. Changes apply to the next session.

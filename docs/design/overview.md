@@ -138,7 +138,7 @@ LumineDesk 是 Lumine2 的 Windows 单实例客户端。模型请求、动作解
 ## 8. 图像处理与内存
 
 - 全尺寸 BGRA 帧只从 GPU 或 DIB 拷贝一次到缓冲池。截图器持有最新帧，读取方通过引用计数租借。像素与不可变的 `FrameCaptureTiming` 随同一个租借传递，发布新帧不能覆盖旧租借。
-- `FrameEncoder` 通过 [裁剪版 OpenCV](../../native/LumineDesk.OpenCv/README.md) 包装原帧。先用 `INTER_LINEAR` 缩放，再转 BGR、编码 JPEG（质量 95，4:2:0）。`Utf8JsonWriter` 直接将 Base64 写入池化请求缓冲。
+- `FrameEncoder` 通过 [裁剪版 OpenCV](../../native/LumineDesk.OpenCv/README.md) 包装原帧。按需用 `INTER_LINEAR` 缩放后转 BGR。每次会话读取 `capture.jpeg_quality`（1～100，默认 95），从 BGR 直接编码一次 JPEG（4:2:0）。质量 95 保留 OpenCV 原始输出，其他质量使用 [TurboJPEG](../../native/TurboJpeg/README.md)。压缩器与工作缓冲按会话复用，返回的 JPEG 字节独立于后续帧。`Utf8JsonWriter` 直接将 Base64 写入池化请求缓冲。
 - 画面签名按 `FrameId` 缓存。用 `INTER_AREA` 缩至 20×12，对每个像素取 `int(mean(BGR))`，共 240 个值。签名与编码使用独立工作区和锁，避免动作线程和推理线程互相阻塞。
 
 ## 9. 会话生命周期

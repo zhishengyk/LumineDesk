@@ -21,9 +21,12 @@
   <!-- 本地裁剪编译的 OpenCV：传递到引用方，发布单文件时嵌入原生 DLL；许可证随包提供。 -->
   <PropertyGroup>
     <OpenCvNativeDirectory>$(MSBuildThisFileDirectory)..\..\native\LumineDesk.OpenCv\runtimes\win-x64\native\</OpenCvNativeDirectory>
+    <TurboJpegDirectory>$(MSBuildThisFileDirectory)..\..\native\TurboJpeg\</TurboJpegDirectory>
   </PropertyGroup>
   <ItemGroup>
     <None Include="$(OpenCvNativeDirectory)LumineDesk.OpenCv.dll" Link="LumineDesk.OpenCv.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(TurboJpegDirectory)turbojpeg.dll" Link="turbojpeg.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(TurboJpegDirectory)*.md;$(TurboJpegDirectory)*.ijg" Link="ThirdParty\TurboJpeg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(OpenCvNativeDirectory)*.txt;$(OpenCvNativeDirectory)build-info.json" Link="ThirdParty\OpenCV\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="RequireLocalOpenCv" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">

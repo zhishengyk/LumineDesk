@@ -73,7 +73,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
     /// <summary>可以恢复默认的属性名。</summary>
     private static readonly string[] ResettableNames =
     [
-        nameof(ModelName), nameof(MaxTokens), nameof(TimeoutSeconds), nameof(CaptureMode), nameof(FrameSize),
+        nameof(ModelName), nameof(MaxTokens), nameof(TimeoutSeconds), nameof(CaptureMode), nameof(FrameSize), nameof(JpegQuality),
         nameof(ContinuityMode), nameof(MaxExtensionMs), nameof(VisualFeedback), nameof(TakeoverPauseMs), nameof(MaxSteps),
         nameof(ExecutionDataDirectory), nameof(ExecutionDataMaxRuns), nameof(MockModelServer), nameof(MockReasoning), nameof(SimulateGame),
     ];
@@ -104,6 +104,13 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
     {
         get => Current.Capture.Mode;
         set => Set(Current.Capture.Mode, value, v => Current.Capture.Mode = v);
+    }
+
+    /// <summary>发送画面的 JPEG 质量，设置在下次启动会话时生效。</summary>
+    public int JpegQuality
+    {
+        get => Current.Capture.JpegQuality;
+        set => Set(Current.Capture.JpegQuality, Math.Clamp(value, 1, 100), v => Current.Capture.JpegQuality = v);
     }
 
     /// <summary>发送画面尺寸（frame_size），如 1280x720；无效时不写入设置。</summary>
@@ -224,6 +231,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
             case nameof(TimeoutSeconds): TimeoutSeconds = Defaults.ModelServer.TimeoutSeconds; break;
             case nameof(CaptureMode): CaptureMode = Defaults.Capture.Mode; break;
             case nameof(FrameSize): FrameSize = Defaults.Capture.FrameSize; break;
+            case nameof(JpegQuality): JpegQuality = Defaults.Capture.JpegQuality; break;
             case nameof(ContinuityMode): ContinuityMode = Defaults.ActionContinuity.Mode; break;
             case nameof(MaxExtensionMs): MaxExtensionMs = Defaults.ActionContinuity.MaxExtensionMs; break;
             case nameof(VisualFeedback): VisualFeedback = Defaults.ActionContinuity.VisualFeedback; break;
@@ -255,6 +263,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
         nameof(TimeoutSeconds) => !TimeoutSeconds.Equals(Defaults.ModelServer.TimeoutSeconds),
         nameof(CaptureMode) => CaptureMode != Defaults.Capture.Mode,
         nameof(FrameSize) => Current.Capture.FrameSize != Defaults.Capture.FrameSize,
+        nameof(JpegQuality) => JpegQuality != Defaults.Capture.JpegQuality,
         nameof(ContinuityMode) => ContinuityMode != Defaults.ActionContinuity.Mode,
         nameof(MaxExtensionMs) => MaxExtensionMs != Defaults.ActionContinuity.MaxExtensionMs,
         nameof(VisualFeedback) => VisualFeedback != Defaults.ActionContinuity.VisualFeedback,

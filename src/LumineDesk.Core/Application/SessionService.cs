@@ -156,7 +156,8 @@ public sealed class SessionService
             _logger.LogInformation("Instruction: {Instruction}", config.Instruction);
             _logger.LogInformation("Keys released at batch handoff: {Keys}",
                 config.HandoffReleaseKeys.Count == 0 ? "(none)" : string.Join(", ", config.HandoffReleaseKeys.Order()));
-            _logger.LogInformation("Capture: {Mode} game window -> model input {Size}", settings.Capture.Mode, frameSize);
+            _logger.LogInformation("Capture: {Mode} game window -> model input {Size}, JPEG quality {Quality}",
+                settings.Capture.Mode, frameSize, settings.Capture.JpegQuality);
 
             log = _runLogFactory.Create(settings.ExecutionDataDirectory, settings.ExecutionDataMaxRuns, out var path);
             logPath = path;
@@ -200,7 +201,8 @@ public sealed class SessionService
 
             // 3. 绑定游戏环境，修改系统鼠标设置，运行循环。模拟游戏环境不发送输入，也就不需要修改指针设置。
             using var environment = _environmentFactory.Create(new GameEnvironmentRequest(request.WindowHandle,
-                settings.Capture.Mode, settings.UserTakeover.EffectivePauseSeconds, debug.SimulateGame));
+                settings.Capture.Mode, settings.UserTakeover.EffectivePauseSeconds, debug.SimulateGame,
+                settings.Capture.JpegQuality));
             using var mouse = debug.SimulateGame ? null : _mouseSettings.Apply();
             using var game = new GameController(new GameControllerOptions(), environment.Window, environment.Input,
                 environment.Frames, environment.Encoder, environment.Waiter, _clock, stop, monitor, _logger);

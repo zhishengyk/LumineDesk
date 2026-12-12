@@ -79,6 +79,7 @@ public sealed class StorageTests : IDisposable
         var settings = new AppSettings { MaxSteps = 9, SelectedGame = "genshin_impact_cn" };
         settings.ModelServer.ApiKey = "sk-123";
         settings.Capture.Mode = CaptureMode.BitBlt;
+        settings.Capture.JpegQuality = 72;
         settings.Debug.MockModelServer = true;
         settings.Debug.SimulateGame = true;
         store.Save(settings);
@@ -86,6 +87,7 @@ public sealed class StorageTests : IDisposable
         var text = File.ReadAllText(path);
         Assert.Contains("\"max_steps\": 9", text);
         Assert.Contains("\"bit_blt\"", text);
+        Assert.Contains("\"jpeg_quality\": 72", text);
         Assert.Contains("protected:321-ks", text);
         Assert.DoesNotContain("sk-123", text);
         Assert.DoesNotContain("\"debug\"", text);
@@ -94,6 +96,7 @@ public sealed class StorageTests : IDisposable
         Assert.Equal(9, loaded.MaxSteps);
         Assert.Equal("sk-123", loaded.ModelServer.ApiKey);
         Assert.Equal(CaptureMode.BitBlt, loaded.Capture.Mode);
+        Assert.Equal(72, loaded.Capture.JpegQuality);
         Assert.Equal(settings.Games.Keys.Order(), loaded.Games.Keys.Order());
 
         // 调试选项默认关闭且不保存；旧版本文件中的调试选项也不读取。

@@ -138,6 +138,24 @@
                             <TextBlock Margin="0,4,0,0" Style="{StaticResource ErrorText}" Text="{Binding FrameSizeError}"
                                        Visibility="{Binding FrameSizeError, Converter={StaticResource NullToCollapsed}}" />
                         </StackPanel>
+                        <StackPanel Margin="0,6">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Width="180"><ui:NumberBox Minimum="1" Maximum="100" SmallChange="1" MaxDecimalPlaces="0" SpinButtonPlacementMode="Inline" Value="{Binding JpegQuality, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" /></Border>
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="{l:Tr advanced.jpegQuality}" />
+                                        <Border Margin="8,0,0,0" Padding="5,0" VerticalAlignment="Center" Background="#33FBBF24" CornerRadius="4"
+                                                Visibility="{Binding Modified[JpegQuality], Converter={StaticResource BoolToVisibility}}">
+                                            <TextBlock FontSize="11" Foreground="{StaticResource ToneWarningBrush}" Text="{l:Tr advanced.modified}" />
+                                        </Border>
+                                        <ui:Button Margin="2,0,0,0" Command="{Binding ResetCommand}" CommandParameter="JpegQuality"
+                                                   Content="{l:Tr common.restoreDefault}" Style="{StaticResource LinkAction}"
+                                                   Visibility="{Binding Modified[JpegQuality], Converter={StaticResource BoolToVisibility}}" />
+                                    </StackPanel>
+                                    <TextBlock Style="{StaticResource ParamName}" Text="jpeg_quality" />
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
                 <TextBlock Style="{StaticResource SectionHeader}" Text="{l:Tr advanced.group.action}" />

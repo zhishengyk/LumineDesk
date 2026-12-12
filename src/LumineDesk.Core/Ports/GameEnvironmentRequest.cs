@@ -12,5 +12,6 @@ namespace LumineDesk.Core.Ports;
 /// 是否创建模拟环境（调试用）：画面由程序生成，输入不发送，窗口始终在前台。
 /// 此时 <paramref name="WindowHandle"/> 可以为 0 或任意窗口，只用于遮罩定位。
 /// </param>
+/// <param name="JpegQuality">截图编码质量（1～100）。</param>
 public sealed record GameEnvironmentRequest(nint WindowHandle, CaptureMode CaptureMode, double TakeoverPauseSeconds,
-    bool Simulated = false);
+    bool Simulated = false, int JpegQuality = CaptureSettings.DefaultJpegQuality);

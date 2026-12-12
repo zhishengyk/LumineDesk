@@ -67,7 +67,7 @@ public sealed class Win32GameEnvironmentFactory : IGameEnvironmentFactory
         {
             var frames = CaptureSourceFactory.Create(request.CaptureMode, request.WindowHandle, _clock, _loggerFactory);
             disposables.Push(frames);
-            var encoder = new FrameEncoder();
+            var encoder = new FrameEncoder(request.JpegQuality);
             disposables.Push(encoder);
             var waiter = new HighResolutionWaiter(_loggerFactory.CreateLogger<HighResolutionWaiter>());
             disposables.Push(waiter);
@@ -95,7 +95,7 @@ public sealed class Win32GameEnvironmentFactory : IGameEnvironmentFactory
             var camera = new SimulatedCamera();
             var frames = new SimulatedCaptureSource(camera, _clock, _loggerFactory.CreateLogger<SimulatedCaptureSource>());
             disposables.Push(frames);
-            var encoder = new FrameEncoder();
+            var encoder = new FrameEncoder(request.JpegQuality);
             disposables.Push(encoder);
             var waiter = new HighResolutionWaiter(_loggerFactory.CreateLogger<HighResolutionWaiter>());
             disposables.Push(waiter);
