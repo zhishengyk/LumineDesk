@@ -215,7 +215,7 @@ public class CompositionTests
         Assert.Equal("genshin_impact_cn", step.SelectedGame);
         Assert.Equal("原神 · 中文", step.SelectedGameLabel);
         Assert.Equal("推进游戏主线剧情，逐步探索和解锁地图", step.Instruction);
-        Assert.Equal("✓ 1920×1080", genshin.CheckText);
+        Assert.Equal("✓ 1280×720", genshin.CheckText);
         Assert.Equal("原", genshin.Avatar);
         Assert.True(step.IsGameRecognized);
         Assert.True(launcher.IsWindowExpanded);
@@ -228,8 +228,8 @@ public class CompositionTests
         Assert.Equal(3, step.Windows.Count);
         Assert.Equal("其他窗口（1） ▾", step.OthersText);
         var other = step.Windows.Single(item => !item.IsUsable);
-        Assert.Equal("⚠ 1280×720", other.CheckText);
-        Assert.Equal("请在游戏设置中改为 1920×1080 窗口模式", other.Hint);
+        Assert.Equal("⚠ 1280×735", other.CheckText);
+        Assert.Equal("请在游戏设置中改为 1280×720 或 1920×1080 窗口模式", other.Hint);
         step.SelectedWindow = other;
         Assert.False(step.IsGameRecognized);
         Assert.Equal("genshin_impact_cn", step.SelectedGame);
@@ -239,6 +239,8 @@ public class CompositionTests
         // 换回可用窗口；另一款游戏的窗口匹配到对应配置。
         step.SelectedWindow = step.Windows.Single(item => item.Info.ProcessName == "Cyberpunk2077.exe");
         Assert.Equal("cyberpunk_2077_cn", step.SelectedGame);
+        Assert.Equal("✓ 1920×1080", step.SelectedWindow!.CheckText);
+        Assert.True(launcher.StartCommand.CanExecute(null));
         step.SelectedWindow = step.Windows.Single(item => item.Info.ProcessName == "YuanShen.exe");
         Assert.Equal("genshin_impact_cn", step.SelectedGame);
         step.ToggleOthersCommand.Execute(null);

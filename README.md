@@ -30,7 +30,7 @@ Genshin Impact running in a 1080p window with 720p output.
 ## Quick start
 
 1. Start a Lumine2 model server, enter its address in LumineDesk, and connect. Follow the [upstream setup instructions](https://github.com/LumineResearch/Lumine2) to prepare the server.
-2. Set the game to **1920×1080 windowed mode**, select the game window and profile, and enter your objective.
+2. Set the game to **1280×720 or 1920×1080 windowed mode**, select the game window and profile, and enter your objective.
 3. Click **Start and switch to game** and use the overlay to follow the AI's progress.
 
 Keep the game in the foreground while the AI is running. Press `Ctrl + F11` to toggle the overlay or `Ctrl + F12` to stop the session.

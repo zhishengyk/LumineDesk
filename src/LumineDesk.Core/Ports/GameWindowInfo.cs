@@ -11,7 +11,7 @@ namespace LumineDesk.Core.Ports;
 /// <param name="ClientHeight">客户区高度。</param>
 /// <param name="Dpi">窗口所在显示器的 DPI。</param>
 /// <param name="DpiUnaware">窗口是否不感知 DPI（会被系统拉伸，相对移动可能失准）。</param>
-/// <param name="Error">不能用于运行的原因（如客户区不是 1920×1080），可以运行时为 null。</param>
+/// <param name="Error">不能用于运行的原因（如客户区尺寸不受支持），可以运行时为 null。</param>
 public sealed record GameWindowInfo(
     nint Handle,
     string Title,
@@ -21,4 +21,9 @@ public sealed record GameWindowInfo(
     int ClientHeight,
     int Dpi,
     bool DpiUnaware,
-    string? Error);
+    string? Error)
+{
+    /// <summary>真实窗口支持的物理像素尺寸，独立于编码时设置的最大帧尺寸。</summary>
+    public static bool IsSupportedSize(int width, int height) =>
+        (width, height) is (1280, 720) or (1920, 1080);
+}

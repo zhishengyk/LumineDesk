@@ -9,6 +9,28 @@ namespace LumineDesk.Platform.Windows.Tests.Window;
 /// <summary>窗口相关。测试可能运行在没有桌面的会话中，只检查不依赖具体窗口的行为。</summary>
 public class WindowTests
 {
+    /// <summary>只接受两种完整的物理像素尺寸，不接受混搭宽高或带额外边框的尺寸。</summary>
+    [Theory]
+    [InlineData(1280, 720, true)]
+    [InlineData(1920, 1080, true)]
+    [InlineData(1280, 1080, false)]
+    [InlineData(1920, 720, false)]
+    [InlineData(1284, 735, false)]
+    [InlineData(0, 0, false)]
+    public void ValidateSize_ChecksExactPairs(int width, int height, bool supported)
+    {
+        Assert.Equal(supported, WindowGeometry.ValidateSize((width, height), null) is null);
+    }
+
+    /// <summary>切换到另一种有效尺寸也应重新开始会话，防止旧帧产生的移动与画面错位。</summary>
+    [Fact]
+    public void ValidateSize_RejectsMidSessionChanges()
+    {
+        Assert.Null(WindowGeometry.ValidateSize((1280, 720), (1280, 720)));
+        Assert.NotNull(WindowGeometry.ValidateSize((1280, 720), (1920, 1080)));
+        Assert.NotNull(WindowGeometry.ValidateSize((1920, 1080), (1280, 720)));
+    }
+
     /// <summary>未选择或已关闭的窗口给出明确的错误。</summary>
     [Fact]
     public void Validate_ReportsMissingWindows()
@@ -29,7 +51,7 @@ public class WindowTests
         Assert.All(windows, info =>
         {
             Assert.NotEqual(string.Empty, info.Title);
-            Assert.True(info.Error is not null || (info.ClientWidth == 1920 && info.ClientHeight == 1080));
+            Assert.True(info.Error is not null || GameWindowInfo.IsSupportedSize(info.ClientWidth, info.ClientHeight));
         });
         Assert.Null(catalog.Describe(0x7FFF_FFF0));
         Assert.Empty(catalog.Find(new WindowMatch { ProcessName = "no-such-process-" + Guid.NewGuid() + ".exe" }));

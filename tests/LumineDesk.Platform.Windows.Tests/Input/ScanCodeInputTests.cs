@@ -6,6 +6,33 @@ namespace LumineDesk.Platform.Windows.Tests.Input;
 /// <summary>扫描码表与相对位移的 DPI 换算。不发送真实输入。</summary>
 public class ScanCodeInputTests
 {
+    /// <summary>原生 720p 下菜单按窗口与 DPI 一次换算，隐藏指针后保持原视角速度。</summary>
+    [Theory]
+    [InlineData(96, 4, 6)]
+    [InlineData(120, 5, 7)]
+    [InlineData(144, 6, 9)]
+    public void Native720pDistinguishesPointerFromCamera(int dpi, int pointer, int camera)
+    {
+        var visible = true;
+        var moves = new List<(int X, int Y)>();
+        var input = new ScanCodeInput(() => dpi, (x, y) =>
+        {
+            moves.Add((x, y));
+            return true;
+        }, () => visible);
+
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.True(input.MoveRelative(1, -1));
+        }
+
+        Assert.Equal(pointer, moves.Sum(move => move.X));
+        Assert.Equal(-pointer, moves.Sum(move => move.Y));
+        visible = false;
+        Assert.True(input.MoveRelative(6, -6));
+        Assert.Equal((camera, -camera), moves[^1]);
+    }
+
     /// <summary>将模型输出按协议拆分后，两轴的总位移仍应等于按 BGI 比例换算的结果。</summary>
     [Theory]
     [InlineData(96, 100, -6)]

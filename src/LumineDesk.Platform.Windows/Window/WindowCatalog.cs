@@ -77,20 +77,9 @@ public sealed class WindowCatalog : IWindowCatalog
             processNames[processId] = processName;
         }
 
-        var minimized = User32.IsIconic(handle);
-        var width = 0;
-        var height = 0;
-        if (!minimized && WindowGeometry.TryGetClientScreenRect(handle, out var rect))
-        {
-            width = rect.Width;
-            height = rect.Height;
-        }
-
-        var error = minimized
-            ? "The window is minimized; restore it to check its size"
-            : WindowGeometry.CheckClientSize(handle);
+        var error = WindowGeometry.CheckClientSize(handle, out var size);
         return new GameWindowInfo(handle, WindowGeometry.GetTitle(handle), processName, WindowGeometry.GetClassName(handle),
-            width, height, WindowGeometry.GetMonitorDpi(handle), WindowGeometry.IsDpiUnaware(handle), error);
+            size.Width, size.Height, WindowGeometry.GetMonitorDpi(handle), WindowGeometry.IsDpiUnaware(handle), error);
     }
 
     /// <summary>进程的可执行文件名（如 YuanShen.exe），无法读取时为空。</summary>

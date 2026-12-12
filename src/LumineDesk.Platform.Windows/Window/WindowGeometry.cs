@@ -1,3 +1,4 @@
+using LumineDesk.Core.Ports;
 using LumineDesk.Platform.Windows.Native;
 
 namespace LumineDesk.Platform.Windows.Window;
@@ -7,12 +8,6 @@ namespace LumineDesk.Platform.Windows.Window;
 /// </summary>
 internal static class WindowGeometry
 {
-    /// <summary>要求的客户区宽度。</summary>
-    public const int RequiredWidth = 1920;
-
-    /// <summary>要求的客户区高度。</summary>
-    public const int RequiredHeight = 1080;
-
     /// <summary>DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2。</summary>
     public const nint PerMonitorAwareV2 = -4;
 
@@ -64,13 +59,16 @@ internal static class WindowGeometry
     }
 
     /// <summary>
-    /// 检查客户区是否严格为 1920×1080，不符合时返回错误说明（含实际尺寸和 DPI）。最小化的窗口不检查。
+    /// 从一次读取中取得尺寸和校验结果，避免窗口调整时列表显示与实际校验不一致。
     /// </summary>
-    public static string? CheckClientSize(nint window)
+    public static string? CheckClientSize(nint window, out (int Width, int Height) size,
+        (int Width, int Height)? initialSize = null)
     {
+        size = default;
         if (User32.IsIconic(window))
         {
-            return null;
+            // 会话中暂时最小化时仍由原有的焦点恢复逻辑处理。
+            return initialSize.HasValue ? null : "The window is minimized; restore it to check its size";
         }
 
         if (!TryGetClientScreenRect(window, out var rect))
@@ -78,13 +76,22 @@ internal static class WindowGeometry
             return "Cannot read the game window client area";
         }
 
-        if (rect.Width == RequiredWidth && rect.Height == RequiredHeight)
+        size = (rect.Width, rect.Height);
+        var error = ValidateSize(size, initialSize);
+        return error is null ? null : $"{error} (DPI {GetMonitorDpi(window)})";
+    }
+
+    /// <summary>启动时接受两种尺寸，运行中按初始尺寸校验，避免旧画面的动作落到新窗口上。</summary>
+    internal static string? ValidateSize((int Width, int Height) size, (int Width, int Height)? initialSize)
+    {
+        if (initialSize is { } initial && initial != size)
         {
-            return null;
+            return $"The game window changed from {initial.Width}x{initial.Height} to {size.Width}x{size.Height}";
         }
 
-        return $"The game window client area is {rect.Width}x{rect.Height} physical pixels (DPI {GetMonitorDpi(window)}); "
-               + $"set the game to a {RequiredWidth}x{RequiredHeight} window";
+        return GameWindowInfo.IsSupportedSize(size.Width, size.Height)
+            ? null
+            : $"The game window client area is {size.Width}x{size.Height} physical pixels; use 1280x720 or 1920x1080";
     }
 
     /// <summary>窗口是否不感知 DPI（被系统拉伸显示）。</summary>

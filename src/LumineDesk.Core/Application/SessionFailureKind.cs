@@ -23,7 +23,7 @@ public enum SessionFailureKind
     /// <summary>服务返回了其他不可重试的错误。</summary>
     ServerError,
 
-    /// <summary>开始前检查游戏窗口不通过（尺寸不是 1920×1080、已关闭等）。</summary>
+    /// <summary>开始前检查游戏窗口不通过（尺寸不受支持、已关闭等）。</summary>
     WindowInvalid,
 
     /// <summary>运行中游戏窗口关闭或尺寸变化。</summary>

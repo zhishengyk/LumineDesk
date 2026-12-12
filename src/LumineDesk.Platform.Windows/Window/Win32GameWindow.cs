@@ -14,6 +14,12 @@ public sealed class Win32GameWindow : IGameWindow
     /// <summary>是否应当限制指针范围。</summary>
     private bool _clipEnabled;
 
+    /// <summary>创建环境前首次校验成功后固定客户区尺寸。</summary>
+    private (int Width, int Height)? _initialSize;
+
+    /// <summary>仅原生 720p 客户区需要换算可见指针位移。</summary>
+    internal bool Is720p => _initialSize is (1280, 720);
+
     /// <summary>创建窗口对象。</summary>
     public Win32GameWindow(nint handle)
     {
@@ -28,7 +34,7 @@ public sealed class Win32GameWindow : IGameWindow
     public string Title { get; }
 
     /// <summary>
-    /// 检查窗口：已关闭或客户区不是 1920×1080 时返回错误。
+    /// 检查窗口：已关闭、尺寸不受支持或运行中发生尺寸变化时返回错误。
     /// 窗口仍在前台且开启了范围限制时，顺带确认限制没有被游戏或系统覆盖（窗口移动后也会随之更新）。
     /// </summary>
     public string? Validate()
@@ -40,11 +46,12 @@ public sealed class Win32GameWindow : IGameWindow
                 return "The selected game window has closed";
             }
 
-            if (WindowGeometry.CheckClientSize(Handle) is { } error)
+            if (WindowGeometry.CheckClientSize(Handle, out var size, _initialSize) is { } error)
             {
                 return error;
             }
 
+            _initialSize ??= size;
             RefreshCursorClip();
             return null;
         });

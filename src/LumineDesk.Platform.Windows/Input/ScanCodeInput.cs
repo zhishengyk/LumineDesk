@@ -59,26 +59,38 @@ public sealed class ScanCodeInput : IInputSink
     /// <summary>发送已换算的相对位移，测试时可替换为记录器。</summary>
     private readonly Func<int, int, bool> _sendMove;
 
-    /// <summary>上一次成功发送时的 DPI。</summary>
-    private int _lastDpi;
+    /// <summary>原生 720p 窗口下，系统指针可见时按窗口比例移动。1080p 不查询指针。</summary>
+    private readonly Func<bool>? _scalePointer;
 
-    /// <summary>同一 DPI 下横向累计位移的分子，分母为基准 DPI。</summary>
+    /// <summary>上一次成功发送时的比例分子。</summary>
+    private int _lastScale;
+
+    /// <summary>同一比例下横向累计位移的分子。</summary>
     private long _totalX;
 
-    /// <summary>同一 DPI 下纵向累计位移的分子，分母为基准 DPI。</summary>
+    /// <summary>同一比例下纵向累计位移的分子。</summary>
     private long _totalY;
 
     /// <summary>无目标窗口的底层冒烟测试直接使用系统移动单位。</summary>
     public ScanCodeInput() : this(static () => WindowGeometry.DefaultDpi, SendMove) { }
 
     /// <summary>绑定本次会话的游戏窗口，不依赖主窗口或鼠标指针所在屏幕。</summary>
-    internal ScanCodeInput(nint window) : this(() => WindowGeometry.GetMonitorDpi(window), SendMove) { }
+    internal ScanCodeInput(Win32GameWindow window)
+        : this(() => WindowGeometry.GetMonitorDpi(window.Handle), SendMove, window.Is720p ? IsCursorVisible : null) { }
 
     /// <summary>注入 DPI 来源和位移发送方法，便于在不操作桌面鼠标的情况下验证换算。</summary>
-    internal ScanCodeInput(Func<int> getDpi, Func<int, int, bool> sendMove)
+    internal ScanCodeInput(Func<int> getDpi, Func<int, int, bool> sendMove, Func<bool>? scalePointer = null)
     {
         _getDpi = getDpi;
         _sendMove = sendMove;
+        _scalePointer = scalePointer;
+    }
+
+    /// <summary>隐藏指针通常对应视角控制，读取失败时也保留原版灵敏度。</summary>
+    private static unsafe bool IsCursorVisible()
+    {
+        var info = new CursorInfo { Size = (uint)sizeof(CursorInfo) };
+        return User32.GetCursorInfo(ref info) && (info.Flags & User32.CursorShowing) != 0 && info.Cursor != 0;
     }
 
     /// <inheritdoc />
@@ -118,13 +130,14 @@ public sealed class ScanCodeInput : IInputSink
     /// <inheritdoc />
     public bool MoveRelative(int dx, int dy)
     {
-        var dpi = _getDpi();
-        // 同一比例下取累计值之差，避免六个切片分别截断小数。跨屏改变比例后从零开始。
-        var previousX = dpi == _lastDpi ? _totalX : 0;
-        var previousY = dpi == _lastDpi ? _totalY : 0;
-        var nextX = previousX + (long)dx * dpi;
-        var nextY = previousY + (long)dy * dpi;
-        const int baseline = WindowGeometry.DefaultDpi;
+        // 720p 菜单指针位移是 1080p 的 2/3。与 DPI 合并后只取整一次，视角控制仍用原比例。
+        var scale = _getDpi() * (_scalePointer?.Invoke() == true ? 2 : 3);
+        const int baseline = WindowGeometry.DefaultDpi * 3;
+        // 同一比例下取累计值之差，避免六个切片分别截断小数。
+        var previousX = scale == _lastScale ? _totalX : 0;
+        var previousY = scale == _lastScale ? _totalY : 0;
+        var nextX = previousX + (long)dx * scale;
+        var nextY = previousY + (long)dy * scale;
         var moveX = (int)(nextX / baseline - previousX / baseline);
         var moveY = (int)(nextY / baseline - previousY / baseline);
         if (!_sendMove(moveX, moveY))
@@ -133,7 +146,7 @@ public sealed class ScanCodeInput : IInputSink
         }
 
         // 系统接受后才记入累计量，失败的输入不能影响下一次取整。
-        _lastDpi = dpi;
+        _lastScale = scale;
         _totalX = nextX;
         _totalY = nextY;
         return true;

@@ -128,7 +128,7 @@
         "title": "Something went wrong"
       },
       "WindowInvalid": {
-        "advice": "Set the game to a 1920×1080 window and make sure it isn't minimized",
+        "advice": "Set the game to a 1280×720 or 1920×1080 window and make sure it isn't minimized",
         "title": "The game window can't be used"
       },
       "WindowLost": {
@@ -446,8 +446,8 @@
       "hint": {
         "dpiUnaware": "The program is not DPI aware; the image may be scaled by Windows",
         "minimized": "The window is minimized; restore it first",
-        "size": "Set the game to a 1920×1080 window in its settings",
-        "sizeScaled": "Set the game to a 1920×1080 window (display scale {0}%)"
+        "size": "Set the game to a 1280×720 or 1920×1080 window in its settings",
+        "sizeScaled": "Set the game to a 1280×720 or 1920×1080 window (display scale {0}%)"
       },
       "others": "Other windows ({0}) ▸",
       "othersExpanded": "Other windows ({0}) ▾",

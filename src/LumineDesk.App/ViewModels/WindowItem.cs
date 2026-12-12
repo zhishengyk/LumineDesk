@@ -14,12 +14,6 @@ public sealed class WindowItem
     private static readonly Brush[] AvatarBrushes = CreateAvatarBrushes(
         "#5B8DEF", "#9B6BDF", "#E0663A", "#2FA37C", "#D9A21B", "#D2508B", "#3C9FC9", "#7A8A99");
 
-    /// <summary>要求的客户区宽度（与 Platform 的检查一致）。</summary>
-    private const int RequiredWidth = 1920;
-
-    /// <summary>要求的客户区高度。</summary>
-    private const int RequiredHeight = 1080;
-
     /// <summary>创建一项。</summary>
     /// <param name="info">窗口信息。</param>
     /// <param name="translator">翻译。</param>
@@ -52,7 +46,7 @@ public sealed class WindowItem
             Hint = translator.Get("window.hint.minimized");
             IsCaution = true;
         }
-        else if (info.ClientWidth != RequiredWidth || info.ClientHeight != RequiredHeight)
+        else if (!GameWindowInfo.IsSupportedSize(info.ClientWidth, info.ClientHeight))
         {
             CheckText = "⚠ " + size;
             Hint = scale == 100
