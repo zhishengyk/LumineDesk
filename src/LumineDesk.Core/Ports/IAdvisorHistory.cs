@@ -15,9 +15,9 @@ public interface IAdvisorHistory
     HistoryPage Read(HistoryRead request);
 }
 
-/// <summary>按条数、排他上界或一组确切编号读取；由观察模型指定。</summary>
+/// <summary>由观察模型指定条数、排他上界或确切编号，观察记录还可按原文片段和当时记录的结果筛选。</summary>
 public sealed record HistoryRead(string Kind, int Count, int? Before = null, int[]? Ids = null,
-    string? Key = null, double? AfterSeconds = null);
+    string? Key = null, double? AfterSeconds = null, string? Find = null, string? Outcome = null);
 
 /// <summary>同一次运行中，帧、动作和决策共用编号。观察跨运行独立编号。</summary>
 public sealed record HistoryIndex(string Run, HistoryRange Actions, HistoryRange Decisions,

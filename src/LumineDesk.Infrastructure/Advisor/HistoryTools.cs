@@ -14,6 +14,8 @@ internal sealed class HistoryTools(IAdvisorHistory history)
          "description":"Read history, newest first. Choose how much. actions = executed batches, 33ms slices with keys, mouse dx/dy and wheel. interruptedFromPrevious lists holds released between batches. decisions = Lumine2 text and action status. frames = earlier images. These share ids within the current run. observations = saved notes and attempts with separate ids, run and frameId. task_changes = changes to the tracked task or prerequisite, including past runs. Times are Unix seconds. Follow nextBefore for older pages.",
          "parameters":{"type":"object","properties":{
            "kind":{"type":"string","enum":["actions","decisions","observations","frames","task_changes","interactions"]},
+           "find":{"type":"string","description":"For observations only. Look up a landmark, action or step in saved notes across runs for this goal. Literal substring, case insensitive."},
+           "outcome":{"type":"string","description":"For observations only. Match the recorded result, e.g. success or failed. Combine with find to check earlier routes against the current view."},
            "key":{"type":"string","description":"Required for interactions. Select a key or mouse button from lastExecutedKeyFrame. Returns earlier images before and after batches where Lumine pressed it, indexed by action id. Missing images mean no frame evidence."},
            "afterSeconds":{"type":"number","minimum":0,"description":"For interactions, compare with the first historical frame this many seconds after batch completion. Default 0. Does not wait or control the game."},
            "count":{"type":"integer","minimum":1,"description":"Number requested. Use before for older pages."},
@@ -54,7 +56,7 @@ internal sealed class HistoryTools(IAdvisorHistory history)
     {
         page = null;
         try { page = history.Read(request); }
-        catch (ArgumentException) { return "Invalid history range or kind."; }
+        catch (ArgumentException) { return "Invalid history range or kind. Use find and outcome only with observations."; }
         var frames = page.Frames ?? [];
         var body = JsonSerializer.Serialize(new
         {

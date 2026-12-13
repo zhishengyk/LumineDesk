@@ -52,9 +52,48 @@ public sealed class AdvisorApiTests
                 "interactions" => new("interactions", 20, [], Frames: [new(20, 7, [8]), new(21, 8, [9])],
                     Interactions: [new(20, "x", 7.1, 7.3, 20, 21)]),
                 "decisions" => new("decisions", null, [], Decisions: [new(21, 8, "older decision", "executed")]),
+                "observations" => new("observations", null, [], Observations:
+                    [new(11, new("", "Confirmed route", "", "", "", "success", "attempt", Run: "previous"))]),
                 _ => new("actions", 44, [], Actions: [new(44, 5, 6, [new(20, -7, 3, ["a"])])]),
             };
         }
+    }
+
+    /// <summary>即时调用和预读都按模型要求筛选，但工具跟踪不保存检索片段或历史正文。</summary>
+    [Fact]
+    public async Task ObservationFilterReachesHistoryWithoutDuplicatingItInTrace()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var history = new History(Guid.NewGuid().ToString("N"));
+            var query = new HistoryRead("observations", 3, Find: "Test landmark", Outcome: "success");
+            var tools = new AdvisorTools(_options, new("game", "goal", [7], history, [query]), new AdvisorTrace(dir.FullName));
+            var schema = tools.Schemas().Single(s => s["function"]!["name"]!.ToString() == "read_history");
+            var properties = schema["function"]!["parameters"]!["properties"]!;
+            Assert.NotNull(properties["find"]);
+            Assert.NotNull(properties["outcome"]);
+            var content = new List<object>();
+            tools.Prefetch(content);
+            Assert.Contains("Confirmed route", JsonSerializer.Serialize(content));
+            var calls = new JsonArray(new JsonObject
+            {
+                ["id"] = "lookup", ["function"] = new JsonObject
+                {
+                    ["name"] = "read_history", ["arguments"] = JsonSerializer.Serialize(query, JsonSerializerOptions.Web),
+                },
+            });
+            var reply = new List<object>();
+            await tools.RespondAsync(calls, reply, default);
+            Assert.Equal([query, query], history.Calls);
+            Assert.Contains("Confirmed route", JsonSerializer.Serialize(reply));
+            var trace = File.ReadAllText(Assert.Single(dir.GetFiles("*.jsonl")).FullName);
+            Assert.Contains("\"hasFind\":true", trace);
+            Assert.Contains("\"observations\":1", trace);
+            Assert.DoesNotContain("Test landmark", trace);
+            Assert.DoesNotContain("Confirmed route", trace);
+        }
+        finally { dir.Delete(true); }
     }
 
     /// <summary>按键查询仅发送所选历史帧，图片字节不写入工具的文字响应。</summary>

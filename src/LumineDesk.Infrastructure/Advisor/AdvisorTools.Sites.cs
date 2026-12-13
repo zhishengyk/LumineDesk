@@ -97,7 +97,7 @@ internal sealed partial class AdvisorTools
         {"type":"function","function":{"name":"site_search",
         "description":"Live guide lookup using public game terms. Provide stepText and optional quest title to find both quest and series guides, or use topic alone for a specific obstacle without replacing the current step. Site can be bwiki or miyoushe.",
         "parameters":{"type":"object","properties":{
-          "stepText":{"type":"string","description":"Visible step text without distance. Used for exact matching."},
+          "stepText":{"type":"string","description":"Visible step text without distance or changing progress counts. Used for exact matching."},
           "topic":{"type":"string","description":"Short lookup independent of the step. Use the target name followed by the verb. Omit broader places or other keywords. Overrides stepText and query. Defaults to Miyoushe when configured."},
           "query":{"type":"string","description":"Visible quest title to distinguish identical steps. Omit if unknown. For site=miyoushe, use the series title."},
           "site":{"type":"string","enum":["auto","bwiki","miyoushe"]},

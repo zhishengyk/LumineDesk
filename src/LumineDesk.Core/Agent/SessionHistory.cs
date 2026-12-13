@@ -272,6 +272,26 @@ internal sealed class SessionHistory(long? imageBudget = null)
             return changes.ToArray();
         }
 
+        /// <summary>只在助手线程按需查同一目标的观察快照，沿用原编号，不查询引用过的网页或图片。</summary>
+        private ObservationRecord[] MatchingNotes(string find, string? outcome)
+        {
+            bool Contains(string? value) => value?.Contains(find, StringComparison.OrdinalIgnoreCase) == true;
+            var rows = new List<ObservationRecord>();
+            for (var i = 0; i < index.Observations.Count; i++)
+            {
+                var note = notes[i];
+                if (!string.IsNullOrEmpty(outcome) &&
+                    !string.Equals(note.Outcome, outcome, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(find) &&
+                    !Contains(note.Evidence) && !Contains(note.Attempt) && !Contains(note.Expected) &&
+                    !Contains(note.Objective) && !Contains(note.Plan) && !Contains(note.GoalChange) &&
+                    !Contains(note.TaskUpdate?.Task) && !Contains(note.TaskUpdate?.Reason) &&
+                    !Contains(note.TaskUpdate?.Prerequisite)) continue;
+                rows.Add(new(i + 1, note));
+            }
+            return rows.ToArray();
+        }
+
         /// <summary>只在助手请求时扫描已执行的输入。切片间和批次间真正保留的长按不重复算作新的交互。</summary>
         private ExecutedBatch[] KeyPresses(string key)
         {
@@ -349,6 +369,13 @@ internal sealed class SessionHistory(long? imageBudget = null)
             var size = request.Count;
             if (size < 1 || request.Before is <= 0)
                 throw new ArgumentException("Invalid range");
+            if (!string.IsNullOrWhiteSpace(request.Find) || !string.IsNullOrWhiteSpace(request.Outcome))
+            {
+                if (kind != "observations") throw new ArgumentException("Filters require observations.");
+                var matches = MatchingNotes(request.Find?.Trim() ?? "", request.Outcome?.Trim());
+                return Page(matches.Length, i => matches[i], e => e.Id,
+                    (rows, next, missing) => new(kind, next, missing, Observations: rows));
+            }
             if (kind == "interactions")
             {
                 var key = request.Key?.Trim();

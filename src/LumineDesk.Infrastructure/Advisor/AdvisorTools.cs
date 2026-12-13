@@ -220,7 +220,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
           "stepMemory":{"type":"string","description":"Replace your short record of verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
           "goalChange":{"type":"string","description":"Visible change toward the goal for progress or completion."},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
-            "properties":{"stepText":{"type":"string","description":"Copy the visible tracker or journal step verbatim. Exclude the user goal, notifications and distances. Empty to clear on completion."},
+            "properties":{"stepText":{"type":"string","description":"Copy the tracker or journal step verbatim. Exclude the user goal, notifications, distance and changing counts. Empty to clear on completion."},
             "prerequisite":{"type":"string","description":"Separate blocking requirement and its current step. Empty when resolved."},
             "reason":{"type":"string","description":"Visible evidence linking the change to the user's goal."}},
             "required":["stepText","reason"],"additionalProperties":false},
@@ -314,6 +314,12 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         else yield return Send;
     }
 
+    /// <summary>记录调阅范围和匹配条件类型，不在即时调用或预读日志中复制检索片段。</summary>
+    private static object? TraceRead(HistoryRead? r) => r is null ? null : new
+    {
+        r.Kind, r.Count, r.Before, r.Ids, r.Key, r.AfterSeconds, hasFind = !string.IsNullOrWhiteSpace(r.Find), r.Outcome,
+    };
+
     /// <summary>可选的公开配图先于实时画面放置，旧来源编号不跨轮。</summary>
     public void Prefetch(List<object> content)
     {
@@ -329,7 +335,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             content.Add(new { type = "text", text = $"Saved web reference (not live): {saved.Title} / {saved.Caption}" });
             content.Add(PublicImage(saved.Image));
         }
-        Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
+        Log("start", new { input.TrackedTask, input.Prerequisite, prefetch = input.Prefetch?.Select(TraceRead), provider = CanSearch ? settings.Provider.ToString() : null,
             historyFrames = input.History?.Index.Frames.Count,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
@@ -608,7 +614,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 var historyText = _history!.Read(range, images, out var historyPage);
                 Log("read_history", new
                 {
-                    request = range, success = historyPage is not null, frames = historyPage?.Frames?.Length ?? 0,
+                    request = TraceRead(range), success = historyPage is not null, frames = historyPage?.Frames?.Length ?? 0,
+                    observations = historyPage?.Observations?.Length,
                     interactions = historyPage?.Interactions?.Length,
                     completePairs = historyPage?.Interactions?.Count(p => p.BeforeFrameId.HasValue && p.AfterFrameId.HasValue),
                 });

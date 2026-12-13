@@ -168,6 +168,36 @@ public sealed class SessionHistoryTests
         Assert.Equal(8, view.Read(new("observations", 30)).Observations!.Length);
     }
 
+    /// <summary>跨局按地标及结果找过去的尝试，只从已加载的同目标快照取，保留原编号和分页。</summary>
+    [Fact]
+    public void FindEarlierObservationsByLandmarkAndReportedOutcome()
+    {
+        var history = new SessionHistory();
+        var prior = new ProgressNote("Return", "At gate", "", "Walk past Tower", "", "success", "attempt", Run: "previous");
+        var notes = new List<ProgressNote>
+        {
+            prior, prior with { Outcome = "failed" }, prior with { Attempt = "", Evidence = "tower sign" },
+            prior with { Attempt = "", Evidence = "Unrelated" },
+            prior with { Run = "current", Attempt = "", TaskUpdate = new("Enter tower", "Journal") },
+        };
+        var view = history.Snapshot(notes, 11);
+        notes.Add(prior);
+        var query = new HistoryRead("observations", 2, Find: " TOWER ", Outcome: "success");
+        var first = view.Read(query);
+        Assert.Equal([5, 3], first.Observations!.Select(e => e.Id));
+        Assert.Equal(3, first.NextBefore);
+        var next = view.Read(query with { Before = first.NextBefore });
+        Assert.Null(next.NextBefore);
+        Assert.Equal("previous", Assert.Single(next.Observations!).Note.Run);
+        var exact = view.Read(query with { Count = 5, Ids = [1, 2, 3, 4, 6] });
+        Assert.Equal([3, 1], exact.Observations!.Select(e => e.Id));
+        Assert.Equal([2, 4, 6], exact.Missing.Order());
+        Assert.Equal(2, Assert.Single(view.Read(new("observations", 5, Outcome: "failed")).Observations!).Id);
+        Assert.Equal(4, view.Read(new("observations", 5, Find: "tower")).Observations!.Length);
+        Assert.Empty(view.Read(query with { Find = "No match" }).Observations!);
+        Assert.Throws<ArgumentException>(() => view.Read(query with { Kind = "frames" }));
+    }
+
     /// <summary>可以读取超过十二批动作，翻页与新增动作互不影响。</summary>
     [Fact]
     public void ReadsRequestedHistoryAcrossPages()
