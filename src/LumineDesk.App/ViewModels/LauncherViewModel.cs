@@ -204,11 +204,23 @@ public sealed partial class LauncherViewModel : ObservableObject, IRecipient<Deb
         UpdateSteps();
     }
 
-    /// <summary>开始：再次检查窗口，记住选择，运行会话直到结束。</summary>
-    [RelayCommand(CanExecute = nameof(CanStart))]
-    private async Task StartAsync()
+    /// <summary>初次自动连接后只触发一次。用户编辑、模拟模式和不明确的目标均保留手动界面。</summary>
+    internal bool TryStartChild(ChildLaunchRequest request)
     {
-        if (!Window.TryPrepareStart(out var handle, out var game, out var instruction, out var failure))
+        if (!IsSetup || !Connect.IsConnected || Connect.IsChecking || _editingConnect || _editingWindow ||
+            _settings.Current.Debug.MockModelServer || !Window.SelectChild(request) || !CanStart()) return false;
+        _ = StartCoreAsync(request);
+        return true;
+    }
+
+    /// <summary>用户点开始时维持普通选窗流程。</summary>
+    [RelayCommand(CanExecute = nameof(CanStart))]
+    private Task StartAsync() => StartCoreAsync(null);
+
+    /// <summary>手动和自动入口共用同一条启动、停止和错误恢复流程。</summary>
+    private async Task StartCoreAsync(ChildLaunchRequest? target)
+    {
+        if (!Window.TryPrepareStart(target, out var handle, out var game, out var instruction, out var failure))
         {
             StartFailure = failure;
             return;

@@ -208,13 +208,34 @@ public sealed partial class WindowStepViewModel : ObservableObject, IRecipient<G
     /// <param name="game">游戏配置名。</param>
     /// <param name="instruction">任务指令；为空时使用游戏配置中的指令。</param>
     /// <param name="failure">失败说明。</param>
-    public bool TryPrepareStart(out nint handle, out string game, out string? instruction, out FailureInfo? failure)
+    public bool TryPrepareStart(out nint handle, out string game, out string? instruction, out FailureInfo? failure) =>
+        TryPrepareStart(null, out handle, out game, out instruction, out failure);
+
+    /// <summary>自动入口依据进程而非标题或窗口排序定位。无已保存任务时不自动运行。</summary>
+    internal bool SelectChild(ChildLaunchRequest request)
+    {
+        if (SimulateGame || IsEditingInstruction || !Games.Contains(request.Game) ||
+            !_settings.Current.Games.TryGetValue(request.Game, out var profile) ||
+            string.IsNullOrWhiteSpace(profile.Instruction)) return false;
+        RefreshWindows(force: true);
+        var handle = request.Match(_all.Select(item => item.Info), profile);
+        if (handle == 0 || _all.FirstOrDefault(item => item.Handle == handle) is not { IsUsable: true } window)
+            return false;
+        SelectedGame = request.Game;
+        SelectProgrammatically(window);
+        IsGameRecognized = true;
+        return Instruction.Trim() == profile.Instruction.Trim();
+    }
+
+    /// <summary>启动交接前再次读取窗口，避免复用相同句柄的其他进程接收输入。</summary>
+    internal bool TryPrepareStart(ChildLaunchRequest? target, out nint handle, out string game, out string? instruction,
+        out FailureInfo? failure)
     {
         handle = 0;
         game = SelectedGame ?? string.Empty;
         instruction = null;
         failure = null;
-        if (SelectedGame is null)
+        if (SelectedGame is null || target is not null && (target.Game != game || SimulateGame))
         {
             return false;
         }
@@ -236,6 +257,8 @@ public sealed partial class WindowStepViewModel : ObservableObject, IRecipient<G
 
             // 列表可能已经过时（窗口关闭或改变大小），重新读取。
             var info = _catalog.Describe(window.Handle);
+            if (target is not null && (info is null || !settings.Games.TryGetValue(game, out var profile) ||
+                target.Match([info], profile) != window.Handle)) return false;
             if (info is null || info.Error is not null)
             {
                 failure = FailureInfo.Describe(_translator, SessionFailureKind.WindowInvalid,

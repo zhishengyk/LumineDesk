@@ -23,6 +23,9 @@ public sealed record GameWindowInfo(
     bool DpiUnaware,
     string? Error)
 {
+    /// <summary>枚举时的窗口所属进程，未知时为 0，不能用于自动启动。</summary>
+    public uint ProcessId { get; init; }
+
     /// <summary>真实窗口支持的物理像素尺寸，独立于编码时设置的最大帧尺寸。</summary>
     public static bool IsSupportedSize(int width, int height) =>
         (width, height) is (1280, 720) or (1920, 1080);

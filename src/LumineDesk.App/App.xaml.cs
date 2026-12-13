@@ -100,7 +100,30 @@ public partial class App
         window.Show();
 
         // 保存的地址非空时在后台连接一次；成功则第 1 步直接显示为已完成。
-        _ = _host.Services.GetRequiredService<ConnectStepViewModel>().AutoConnectAsync();
+        _ = ConnectAndStartAsync(_host.Services.GetRequiredService<LauncherViewModel>(), e.Args);
+    }
+
+    /// <summary>只在本次启动的初始连接成功后尝试自动运行。重连和手动停止不会重新触发。</summary>
+    private async Task ConnectAndStartAsync(LauncherViewModel launcher, string[] arguments)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var target = ChildLaunchRequest.Parse(arguments, process.SessionId, SystemParameters.IsRemoteSession);
+            var selection = launcher.Window.SelectedGame;
+            var instruction = launcher.Window.Instruction;
+            await launcher.Connect.AutoConnectAsync();
+            if (target is null || Dispatcher.HasShutdownStarted || MainWindow is not { IsVisible: true }) return;
+            if (selection != launcher.Window.SelectedGame || instruction != launcher.Window.Instruction ||
+                !launcher.TryStartChild(target))
+            {
+                Log.Information("Automatic start declined. Check the selected session, process and profile.");
+            }
+        }
+        catch (Exception error)
+        {
+            Log.Warning(error, "Initial connection or child launch failed");
+        }
     }
 
     /// <summary>统一 Fluent 深色主题并使用 Windows 系统强调色。</summary>

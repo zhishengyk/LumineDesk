@@ -79,7 +79,10 @@ public sealed class WindowCatalog : IWindowCatalog
 
         var error = WindowGeometry.CheckClientSize(handle, out var size);
         return new GameWindowInfo(handle, WindowGeometry.GetTitle(handle), processName, WindowGeometry.GetClassName(handle),
-            size.Width, size.Height, WindowGeometry.GetMonitorDpi(handle), WindowGeometry.IsDpiUnaware(handle), error);
+            size.Width, size.Height, WindowGeometry.GetMonitorDpi(handle), WindowGeometry.IsDpiUnaware(handle), error)
+        {
+            ProcessId = processId,
+        };
     }
 
     /// <summary>进程的可执行文件名（如 YuanShen.exe），无法读取时为空。</summary>
