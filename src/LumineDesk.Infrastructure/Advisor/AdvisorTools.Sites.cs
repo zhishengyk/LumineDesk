@@ -120,7 +120,7 @@ internal sealed partial class AdvisorTools
           "sourceId":{"type":"integer","minimum":1},"sectionId":{"type":"integer","minimum":1},"find":{"type":"string"},
           "offset":{"type":"integer","minimum":0},"maxCharacters":{"type":"integer","minimum":1},
           "imageId":{"type":"integer","minimum":1},
-          "original":{"type":"boolean","description":"Request the original image if guide details are unclear. Large PNGs may otherwise use full-resolution JPEG."},
+          "original":{"type":"boolean","default":false,"description":"Omit for fast full-resolution images. Set true to reread fine details in the original format."},
           "timeoutSeconds":{"type":"number","minimum":0,"description":"Optional time budget for this read. Default 8 seconds. Use 0 for the normal HTTP timeout."}
         },"additionalProperties":false}}}
         """)!;
@@ -268,7 +268,8 @@ internal sealed partial class AdvisorTools
             images.Add(GuideLabel($"sectionId {slot}", figure, selected.Caption));
             images.Add(PublicImage(photo));
             Log("image_read", new { call = _webCalls, sectionId = slot, imageId = figure, photo.MediaType,
-                bytes = photo.Content.Length, originalBytes = source.Content.Length, remember = false });
+                bytes = photo.Content.Length, originalBytes = source.Content.Length, originalRequested = original,
+                encoderAvailable = guideEncoder is not null, remember = false });
             return JsonSerializer.Serialize(new { sectionId = slot, imageId = figure, attached = true }, Json);
         }
         var id = args["sourceId"]?.GetValue<int>() ?? 0;

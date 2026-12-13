@@ -1,12 +1,13 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using LumineDesk.Core.Ports;
+using Microsoft.Extensions.Logging;
 using Windows.Graphics.Imaging;
 
 namespace LumineDesk.Platform.Windows.Imaging;
 
 /// <summary>用系统 PNG 解码器和本次独立的 TurboJPEG 句柄转换大幅公开配图，不占用游戏帧编码器。</summary>
-public sealed class GuideImageEncoder : IGuideImageEncoder
+public sealed class GuideImageEncoder(ILogger<GuideImageEncoder>? logger = null) : IGuideImageEncoder
 {
     /// <summary>控制解码时的工作集。超出预算的长图仍可按原格式读取。</summary>
     private const int MaxPixels = 16 * 1024 * 1024;
@@ -36,6 +37,7 @@ public sealed class GuideImageEncoder : IGuideImageEncoder
             EntryPointNotFoundException or FormatException)
         {
             token.ThrowIfCancellationRequested();
+            logger?.LogWarning("Guide conversion kept PNG ({Type}, {Code})", ex.GetType().Name, ex.HResult);
             return image;
         }
     }

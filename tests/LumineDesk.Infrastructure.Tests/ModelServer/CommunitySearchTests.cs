@@ -63,6 +63,9 @@ public sealed class CommunitySearchTests
             var log = File.ReadAllText(Assert.Single(folder.GetFiles()).FullName);
             Assert.Contains("\"originalBytes\":8", log);
             Assert.Contains("\"bytes\":3", log);
+            Assert.Contains("\"originalRequested\":true", log);
+            Assert.Contains("\"originalRequested\":false", log);
+            Assert.Contains("\"encoderAvailable\":true", log);
             Assert.DoesNotContain("iVBORw0KGgo", log);
         }
         finally { folder.Delete(true); }

@@ -755,7 +755,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         images.Add(GuideLabel($"sourceId {sourceId}", imageId, page[imageId - 1].Caption));
         images.Add(PublicImage(image));
         Log("image_read", new { call = _webCalls, sourceId, imageId, image.MediaType, bytes = image.Content.Length,
-            originalBytes = source.Content.Length, remember });
+            originalBytes = source.Content.Length, originalRequested = original, encoderAvailable = guideEncoder is not null, remember });
         return JsonSerializer.Serialize(new { sourceId, imageId, attached = true, remember }, Json);
     }
 

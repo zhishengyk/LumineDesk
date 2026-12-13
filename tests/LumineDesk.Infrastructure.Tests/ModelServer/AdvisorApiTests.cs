@@ -13,6 +13,33 @@ namespace LumineDesk.Infrastructure.Tests.ModelServer;
 /// <summary>完全离线的视觉、搜索与请求契约测试。</summary>
 public sealed class AdvisorApiTests
 {
+    /// <summary>模型图片的加号和中文直接进入 UTF-8，日志只带长度。解码后 JSON 值原样保留。</summary>
+    [Fact]
+    public async Task ModelRequestReportsActualUtf8SizeWithoutCopyingPrivateContent()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var handler = new StubHandler().Json("/v1/chat/completions", """{"choices":[{"message":{"content":"{}"}}]}""");
+            using var http = new AdvisorHttp(handler);
+            var model = new AdvisorModel(http, new AdvisorTrace(dir.FullName));
+            await model.AssessAsync(_options, new("demo", "短句+私有", [251, 239, 190]), default);
+            var request = Assert.Single(handler.Requests);
+            var json = Encoding.UTF8.GetString(request.Body);
+            Assert.Contains("短句+私有", json);
+            Assert.Contains("base64,++++", json);
+            Assert.Contains("application/json", request.Headers["Content-Type"]);
+            Assert.Equal(request.Body.Length.ToString(), request.Headers["Content-Length"]);
+            var first = JsonNode.Parse(request.Body)!["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>();
+            Assert.Equal("短句+私有", JsonNode.Parse(first)!["goal"]!.GetValue<string>());
+            var events = File.ReadLines(Assert.Single(dir.GetFiles("*.jsonl")).FullName).Select(s => JsonNode.Parse(s)!);
+            var data = events.Single(e => e["kind"]!.ToString() == "model_request")["data"]!.AsObject();
+            Assert.Equal("bytes", Assert.Single(data).Key);
+            Assert.Equal(request.Body.Length, data["bytes"]!.GetValue<int>());
+        }
+        finally { dir.Delete(true); }
+    }
+
     /// <summary>关闭实际联网，验证没有可用插件时能区分失败和有效搜索。</summary>
     private sealed class NoProvider : IFreeResearch
     {

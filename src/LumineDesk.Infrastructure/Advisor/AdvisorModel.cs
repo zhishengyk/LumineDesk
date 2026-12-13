@@ -111,7 +111,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var message = await ChatAsync(options, messages, schemas, token).ConfigureAwait(false);
+            var message = await ChatAsync(options, messages, schemas, token, tools).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (message["tool_calls"] is not JsonArray { Count: > 0 } calls)
                 return tools.Finish(Parse(message));
@@ -122,14 +122,16 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
     }
 
     /// <summary>按需公开历史接口，连接测试不带真实任务或工具。</summary>
-    private async Task<JsonNode> ChatAsync(SupervisorSettings settings, object messages, JsonNode[] tools, CancellationToken token)
+    private async Task<JsonNode> ChatAsync(SupervisorSettings settings, object messages, JsonNode[] tools,
+        CancellationToken token, AdvisorTools? observation = null)
     {
         var payload = new Dictionary<string, object>
         {
             ["model"] = settings.Model.Trim(), ["stream"] = false, ["messages"] = messages,
         };
         if (tools.Length > 0) payload["tools"] = tools;
-        var raw = await http.ModelAsync(settings, "chat/completions", payload, token).ConfigureAwait(false);
+        var raw = await http.ModelAsync(settings, "chat/completions", payload, token,
+            bytes => observation?.Log("model_request", new { bytes })).ConfigureAwait(false);
         return JsonNode.Parse(raw)?["choices"]?[0]?["message"] ?? throw new JsonException("Missing message");
     }
 
