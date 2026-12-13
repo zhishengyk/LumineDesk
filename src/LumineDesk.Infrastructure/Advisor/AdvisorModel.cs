@@ -25,7 +25,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
 
     /// <summary>本地模式不指示助手尝试在线检索。</summary>
     private const string LibraryInstructions = """
-        新步骤或受阻时优先用 guide_search 查本地攻略，stepText 填步骤原文。按需用 guide_read 看配图。对照本局进度，未收录时依据画面和历史判断。
+        新步骤优先用 guide_search 查本地攻略，stepText 填步骤原文。可复用本步资料，按需用 guide_read 看图。对照进度，未收录时依据画面和历史判断。
         """;
 
     /// <summary>只向已启用搜索的助手说明检索和引用。</summary>

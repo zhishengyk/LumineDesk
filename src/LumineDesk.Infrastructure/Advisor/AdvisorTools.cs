@@ -17,8 +17,13 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
     /// <summary>本轮最近一次实际发出的查询，检索刷新画面后同样生效。</summary>
     private GuideLookup? _lookup;
+    /// <summary>把模型上轮记录的计划和实际交接回执分开，不自动把计划转成操作。</summary>
+    private bool UnsentPlan => input.CanAppend &&
+        input.PreviousObservation is { State: "blocked", TurnId: { } turn, Plan: { Length: > 0 } } &&
+        input.LastDelivery?.TurnId != turn;
     /// <summary>用本步真实工具记录提示检索状态，不替模型选择查询或触发操作。</summary>
     internal string Review => "对照前后画面、固定地标和距离区分转镜头、接近和到达。画面重叠不代表到达。可查 task_changes。" +
+        (UnsentPlan ? "上轮计划未交给 Lumine。要纠偏请单独调用 send_to_lumine。" : "") +
         (!CanSearch ? "" : IsLibrary ? LibraryReview : (_lookup ?? input.LastStepSearch) switch
         {
             null => "本步暂无检索记录。新步骤或重回原处时优先用 web_search 核实攻略。",
@@ -85,6 +90,19 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private GuideLibrary.Catalog? _catalog;
     /// <summary>应用未配置资料目录时明确报告无库。</summary>
     private GuideLibrary.Catalog Catalog => _catalog ??= library?.Open(input.Game) ?? new("missing", []);
+    /// <summary>只在任务步骤和当前库都能确认时沿用模型上轮选取的本地资料。</summary>
+    private GuideLibrary.Entry? RecalledEntry()
+    {
+        if (!IsLibrary || input.LastStepSearch is not { LibraryEntryId: { } id, StepText: { Length: > 0 } step })
+            return null;
+        var tracked = input.TrackedTask.Trim();
+        if (!tracked.Equals(step, StringComparison.OrdinalIgnoreCase) &&
+            !tracked[(tracked.LastIndexOfAny([':', '：']) + 1)..].Trim().Equals(step, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var matches = Catalog.Entries.Where(e => e.Matches(step)).ToArray();
+        return matches.Length == 1 && matches[0].Id == id ? matches[0] : null;
+    }
+
     /// <summary>告知本步检索状态，不在未命中时切换来源。</summary>
     private string LibraryReview => Catalog.Status != "ready" ? "本地攻略库不可用。" :
         (_lookup ?? input.LastStepSearch) switch
@@ -202,7 +220,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private static readonly JsonNode LocalSearch = JsonNode.Parse("""
         {"type":"function","function":{"name":"guide_search",
         "description":"Search local guides for this game by current step or keywords. Empty arguments list the catalog. Omit count for all matches. Check exactStep against the current task.",
-        "parameters":{"type":"object","properties":{"query":{"type":"string"},"stepText":{"type":"string","description":"Exact step shown in the game, without distance."},"count":{"type":"integer","minimum":1}},"additionalProperties":false}}}
+        "parameters":{"type":"object","properties":{"query":{"type":"string"},"stepText":{"type":"string","description":"Exact step shown in the game, without distance. similarStep is a possible misreading only."},"count":{"type":"integer","minimum":1},"remember":{"type":"boolean","description":"Reuse a unique exact match while tracking this step. Default true. Set false for a one-time lookup."}},"additionalProperties":false}}}
         """)!;
 
     /// <summary>只接受资料库中的固定条目及配图编号。</summary>
@@ -252,6 +270,12 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>可选的公开配图先于实时画面放置，旧来源编号不跨轮。</summary>
     public void Prefetch(List<object> content)
     {
+        var entry = RecalledEntry();
+        if (entry is not null)
+        {
+            var recalled = LibraryResult(entry, input.LastStepSearch!.StepText, false);
+            content.Add(new { type = "text", text = "本步已查的本地攻略 " + JsonSerializer.Serialize(recalled, Json) });
+        }
         if (CanSearch && !IsLibrary && settings.Provider != SearchProvider.Custom && input.GuideReference is { } saved)
         {
             _reference = saved;
@@ -265,7 +289,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             earlierFrame = input.ClosestEarlierView?.FrameId, referenceRevision = Fingerprint(input.SessionReference),
             comparisonFrame = input.History?.Comparison?.Earlier.Id, comparisonSeconds = input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
-            input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
+            recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
+            previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
 
@@ -439,6 +464,19 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         return trace!.FindSaved(input.GuideRuns!, request, step, token);
     }
 
+    /// <summary>查询和跨轮复用统一分配本轮来源编号，近似候选单列。</summary>
+    private object LibraryResult(GuideLibrary.Entry e, string? step, bool index)
+    {
+        if (!index) _sources.Add(new(e.Title, e.Source, e.Text, "Library"));
+        return new
+        {
+            e.Id, e.Title, exactStep = e.Matches(step), similarStep = e.Similar(step),
+            sourceId = index ? (int?)null : _sources.Count,
+            source = index ? null : e.Source, text = index ? null : e.Text,
+            images = index ? null : e.Images?.Select((figure, i) => new { imageId = i + 1, figure.Caption }),
+        };
+    }
+
     /// <summary>返回可核验的本机条目。目录只列标题，图片内容不写入跟踪日志。</summary>
     private string ReadLibrary(string name, JsonObject args, List<object> images)
     {
@@ -460,23 +498,19 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             images.Add(PublicImage(illustration.Image));
             _localPictures++;
         }
-        var exact = 0;
-        var results = entries.Select(e =>
-        {
-            var exactStep = !string.IsNullOrEmpty(step) && e.Steps.Prepend(e.Title).Contains(step, StringComparer.OrdinalIgnoreCase);
-            if (exactStep) exact++;
-            if (!index) _sources.Add(new(e.Title, e.Source, e.Text, "Library"));
-            return new
-            {
-                e.Id, e.Title, exactStep, sourceId = index ? (int?)null : _sources.Count,
-                source = index ? null : e.Source, text = index ? null : e.Text,
-                images = index ? null : e.Images?.Select((figure, i) => new { imageId = i + 1, figure.Caption }),
-            };
-        }).ToArray();
+        var label = string.IsNullOrEmpty(step) ? query : step;
+        var results = entries.Select(e => LibraryResult(e, label, index)).ToArray();
+        var exact = entries.Count(e => e.Matches(label));
+        var similar = entries.Count(e => e.Similar(label) is not null);
         _localCalls++;
-        if (search && !index) _lookup = new(query, step, entries.Length, exact, true);
+        if (search && !index)
+        {
+            var keep = args["remember"]?.GetValue<bool>() != false && !string.IsNullOrEmpty(step) &&
+                exact == 1 && Catalog.Entries.Count(e => e.Matches(step)) == 1;
+            _lookup = new(query, step, entries.Length, exact, true, keep ? entries.First(e => e.Matches(step)).Id : null);
+        }
         var status = Catalog.Status != "ready" ? Catalog.Status : entries.Length == 0 ? "no_match" : "ok";
-        Log(name, new { status, index, imageId, returned = entries.Length, exact, ids = entries.Select(e => e.Id) });
+        Log(name, new { status, index, imageId, returned = entries.Length, exact, similar, ids = entries.Select(e => e.Id) });
         return JsonSerializer.Serialize(new { status, results }, Json);
     }
 

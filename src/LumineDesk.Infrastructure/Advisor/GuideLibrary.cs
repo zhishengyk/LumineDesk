@@ -12,7 +12,27 @@ public sealed class GuideLibrary(string directory)
 
     /// <summary>步骤与别名用于检索，出处仅供引用。</summary>
     internal sealed record Entry(string Id, string Title, string[] Steps, string Text, string Source,
-        Illustration[]? Images = null);
+        Illustration[]? Images = null)
+    {
+        /// <summary>只在步骤原文或标题完全相同时允许跨观察复用。</summary>
+        internal bool Matches(string? step) => !string.IsNullOrEmpty(step) &&
+            Steps.Prepend(Title).Contains(step, StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>画面识别有时读错一个字。给出同长度候选原文，短词和精确命中无需猜测。</summary>
+        internal string? Similar(string? step)
+        {
+            if (step is not { Length: >= 3 } || Matches(step)) return null;
+            foreach (var label in Steps.Prepend(Title))
+            {
+                if (label.Length != step.Length) continue;
+                var differences = 0;
+                for (var i = 0; i < label.Length && differences <= 1; ++i)
+                    if (char.ToUpperInvariant(label[i]) != char.ToUpperInvariant(step[i])) differences++;
+                if (differences == 1) return label;
+            }
+            return null;
+        }
+    }
 
     /// <summary>一次观察内使用同一份资料，下一轮可以直接加载新版本。</summary>
     internal sealed record Catalog(string Status, Entry[] Entries)
@@ -30,15 +50,17 @@ public sealed class GuideLibrary(string directory)
                 var ranked = Entries.Select(entry =>
                 {
                     var labels = entry.Steps.Prepend(entry.Title);
-                    var exact = !string.IsNullOrEmpty(step) && labels.Contains(step, StringComparer.OrdinalIgnoreCase);
+                    var label = string.IsNullOrEmpty(step) ? query : step;
+                    var exact = entry.Matches(label);
+                    var similar = !exact && entry.Similar(label) is not null;
                     var phrase = labels.Where(label => combined.Contains(label, StringComparison.OrdinalIgnoreCase))
                         .Select(label => label.Length).DefaultIfEmpty().Max();
                     var score = terms.Sum(t => labels.Any(label => label.Contains(t, StringComparison.OrdinalIgnoreCase))
                         ? 2 * t.Length : entry.Text.Contains(t, StringComparison.OrdinalIgnoreCase) ? t.Length : 0);
-                    return (entry, exact, phrase, score);
+                    return (entry, exact, similar, phrase, score);
                 });
-                results = ranked.Where(m => m.exact || m.phrase > 0 || m.score > 0)
-                    .OrderByDescending(m => m.exact).ThenByDescending(m => m.phrase)
+                results = ranked.Where(m => m.exact || m.similar || m.phrase > 0 || m.score > 0)
+                    .OrderByDescending(m => m.exact).ThenByDescending(m => m.similar).ThenByDescending(m => m.phrase)
                     .ThenByDescending(m => m.score).Select(m => m.entry);
             }
             return (count is { } n ? results.Take(n) : results).ToArray();

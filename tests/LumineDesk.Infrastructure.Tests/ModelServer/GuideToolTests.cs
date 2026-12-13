@@ -171,6 +171,72 @@ public sealed class GuideToolTests
         finally { folder.Delete(true); }
     }
 
+    /// <summary>只复用主动查过的唯一步骤。换任务、改库、关闭记忆或只近似匹配时不附带原文。</summary>
+    [Fact]
+    public async Task LocalEntryRecallFollowsOnlyExactModelLookups()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "game.json");
+            var entry = new GuideLibrary.Entry("bridge", "River", ["前往石拱桥"], "Follow the river", "https://guide.example/x");
+            File.WriteAllText(path, JsonSerializer.Serialize(new[] { entry }));
+            var library = new GuideLibrary(folder.FullName);
+            _settings.Provider = SearchProvider.Library;
+            var input = new AdvisorInput("game", "goal", [1], TrackedTask: "旅途：前往石拱桥");
+            // 直接通过工具白名单查询，避免模型或测试代码绕开实际返回路径。
+            async Task<GuideLookup> Lookup(string stepText, bool remember = true)
+            {
+                var tools = new AdvisorTools(_settings, input, library: library);
+                var arguments = JsonSerializer.Serialize(new { stepText, remember, count = 1 });
+                var call = JsonSerializer.SerializeToNode(new { id = "tool", function = new { name = "guide_search", arguments } });
+                var messages = new List<object>();
+                Assert.Null(await tools.RespondAsync(new JsonArray(call), messages, default));
+                var message = JsonSerializer.SerializeToNode(messages)![1]!["content"]!.GetValue<string>();
+                var hit = JsonNode.Parse(message)!["results"]![0]!;
+                if (stepText != entry.Steps[0])
+                {
+                    Assert.False(hit["exactStep"]!.GetValue<bool>());
+                    Assert.Equal(entry.Steps[0], hit["similarStep"]!.GetValue<string>());
+                }
+                return tools.Finish(new()).Lookup!;
+            }
+            Assert.Null((await Lookup("前往石供桥")).LibraryEntryId);
+            Assert.Null((await Lookup(entry.Steps[0], false)).LibraryEntryId);
+            var lookup = await Lookup(entry.Steps[0]);
+            Assert.Equal(entry.Id, lookup.LibraryEntryId);
+            input = input with { LastStepSearch = lookup };
+            var next = new AdvisorTools(_settings, input, library: library);
+            var content = new List<object>();
+            next.Prefetch(content);
+            Assert.Contains(entry.Text, JsonSerializer.Serialize(content));
+            Assert.Equal("Library", Assert.Single(next.Finish(new()).Sources!).Via);
+            Assert.Equal(0, next.Finish(new()).SearchCount);
+            content.Clear();
+            new AdvisorTools(_settings, input with { TrackedTask = "抵达北岸" }, library: library).Prefetch(content);
+            Assert.Empty(content);
+            File.WriteAllText(path, JsonSerializer.Serialize(new[] { entry, entry with { Id = "other" } }));
+            Assert.Null((await Lookup(entry.Steps[0])).LibraryEntryId);
+            new AdvisorTools(_settings, input, library: library).Prefetch(content);
+            Assert.Empty(content);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    /// <summary>计划和发送分开记录。只有上轮未交接时才提示，绝不自动产生消息。</summary>
+    [Fact]
+    public void BlockedPlanFeedbackFollowsDeliveryReceipt()
+    {
+        var plan = new ProgressNote("target", "wall", "turn", "", "", "unknown", "blocked", TurnId: "a");
+        var input = new AdvisorInput("game", "goal", [1], PreviousObservation: plan);
+        var tools = new AdvisorTools(_settings, input);
+        Assert.Contains("上轮计划未交给", tools.Review);
+        Assert.Empty(tools.Finish(new()).Hint);
+        var delivery = plan with { State = "attempt", Attempt = "turn" };
+        Assert.DoesNotContain("上轮计划未交给", new AdvisorTools(_settings, input with { LastDelivery = delivery }).Review);
+        Assert.DoesNotContain("上轮计划未交给", new AdvisorTools(_settings, input with { CanAppend = false }).Review);
+    }
+
     /// <summary>缓存里大量同游戏泛化结果不能淹没特有章节名，给定步骤原文时优先匹配步骤。</summary>
     [Fact]
     public void SavedGuideRankingRewardsDistinctTitlesAndExactSteps()

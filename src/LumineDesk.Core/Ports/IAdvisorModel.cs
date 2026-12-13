@@ -23,9 +23,9 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
     GuideLookup? LastStepSearch = null);
 
-/// <summary>助手本步最近发出的公开查询。返回数为空表示请求未完成，匹配数仅校对标题和摘要原文。</summary>
+/// <summary>助手本步最近发出的公开查询。可选的本地编号只关联助手明确检索的步骤原文。</summary>
 public sealed record GuideLookup(string Query, string? StepText, int? Returned, int? TitleOrSnippetMatches,
-    bool SavedOnly);
+    bool SavedOnly, string? LibraryEntryId = null);
 
 /// <summary>相似历史画面的文字索引与已送达的建议。亮度差越小越相似，不证明处于同一场景。</summary>
 public sealed record EarlierView(int ObservationId, int? FrameId, double SecondsAgo, double MeanPixelDifference,
