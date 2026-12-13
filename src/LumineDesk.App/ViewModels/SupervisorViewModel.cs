@@ -106,12 +106,30 @@ public sealed partial class SupervisorViewModel : ObservableObject
             if (value == Provider || !Enum.IsDefined((SearchProvider)value)) return;
             Current.Provider = (SearchProvider)value;
             OnPropertyChanged(nameof(UseCustomSearch));
+            OnPropertyChanged(nameof(UseCommunity));
             Changed(nameof(Provider));
         }
     }
 
     /// <summary>只对自定义搜索显示接口地址。</summary>
     public bool UseCustomSearch => Current.Provider == SearchProvider.Custom;
+
+    /// <summary>仅在站内直查模式编辑公开来源。</summary>
+    public bool UseCommunity => Current.Provider == SearchProvider.Community;
+
+    /// <summary>用户选择的 BWIKI 项目短名。</summary>
+    public string WikiProject
+    {
+        get => Current.WikiProject;
+        set { if (value != WikiProject) { Current.WikiProject = value; Changed(nameof(WikiProject), true); } }
+    }
+
+    /// <summary>目标社区的游戏编号。</summary>
+    public string ForumGameId
+    {
+        get => Current.ForumGameId;
+        set { if (value != ForumGameId) { Current.ForumGameId = value; Changed(nameof(ForumGameId), true); } }
+    }
 
     /// <summary>自选搜索端点。</summary>
     public string SearchUrl

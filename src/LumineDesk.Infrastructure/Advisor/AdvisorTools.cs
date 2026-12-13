@@ -6,7 +6,7 @@ using LumineDesk.Core.Ports;
 namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>一次观察持有一套授权接口，搜索结果编号只在该轮内有效。</summary>
-internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null,
+internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null,
     GuideLibrary? library = null)
 {
     /// <summary>从查询贯穿到推理回执的单轮编号。</summary>
@@ -24,7 +24,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>用本步真实工具记录提示检索状态，不替模型选择查询或触发操作。</summary>
     internal string Review => "对照前后画面、固定地标和距离区分转镜头、接近和到达。画面重叠不代表到达。可查 task_changes。" +
         (UnsentPlan ? "上轮计划未交给 Lumine。要纠偏请单独调用 send_to_lumine。" : "") +
-        (!CanSearch ? "" : IsLibrary ? LibraryReview : (_lookup ?? input.LastStepSearch) switch
+        (!CanSearch ? "" : IsLibrary ? LibraryReview : IsCommunity ? SiteReview : (_lookup ?? input.LastStepSearch) switch
         {
             null => "本步暂无检索记录。新步骤或重回原处时优先用 web_search 核实攻略。",
             { Returned: null } => "上次检索未拿到结果。",
@@ -270,6 +270,11 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             yield return LocalSearch;
             yield return LocalRead;
         }
+        else if (IsCommunity && CanSearch)
+        {
+            yield return SiteSearch;
+            yield return SiteRead;
+        }
         else if (CanSearch)
         {
             yield return SearchOptions();
@@ -302,7 +307,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             var recalled = LibraryResult(entry, input.LastStepSearch!.StepText, false);
             content.Add(new { type = "text", text = "本步已查的本地攻略 " + JsonSerializer.Serialize(recalled, Json) });
         }
-        if (CanSearch && !IsLibrary && settings.Provider != SearchProvider.Custom && input.GuideReference is { } saved)
+        if (CanSearch && !IsLibrary && !IsCommunity && settings.Provider != SearchProvider.Custom && input.GuideReference is { } saved)
         {
             _reference = saved;
             content.Add(new { type = "text", text = $"Saved web reference (not live): {saved.Title} / {saved.Caption}" });
@@ -342,7 +347,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         var found = source.Title.Contains(quote, StringComparison.Ordinal) ||
             source.Snippet.Contains(quote, StringComparison.Ordinal) ||
             (_pages.TryGetValue(id, out var pages) && pages.Any(p => p.Contains(quote, StringComparison.Ordinal)));
-        return new(source.Title, source.Url, found ? quote : null, found);
+        return new(source.Title, source.Url, found && !IsCommunity ? quote : null, found);
     }
 
     /// <summary>只有 send_to_lumine 产生可交接消息，普通 JSON 中出现 message 或 hint 也不会发送。</summary>
@@ -560,6 +565,10 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     {
         switch (name)
         {
+            case "site_search":
+                return await SearchSitesAsync(args, token).ConfigureAwait(false);
+            case "site_read":
+                return await ReadSiteAsync(args, images, token).ConfigureAwait(false);
             case "guide_search":
             case "guide_read":
                 return ReadLibrary(name, args, images);

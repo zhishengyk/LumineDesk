@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using LumineDesk.Core.Configuration;
+using LumineDesk.Core.Ports;
 
 namespace LumineDesk.Infrastructure.Advisor;
 
@@ -34,6 +35,17 @@ public sealed class AdvisorHttp : IDisposable
     /// <summary>发送 UTF-8 JSON，避免依赖分块请求支持。</summary>
     internal static StringContent Json(object body) =>
         new(JsonSerializer.Serialize(body, JsonSerializerOptions.Web), Encoding.UTF8, "application/json");
+
+    /// <summary>仅取站点适配器核准的公开配图，按文件标识校验格式，不附带模型认证。</summary>
+    internal async Task<GuideImage> SiteImageAsync(Uri address, CancellationToken token)
+    {
+        using var response = await _client.GetAsync(address, token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var image = new GuideImage(response.Content.Headers.ContentType?.MediaType ?? "",
+            await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
+        if (!FreeResearch.ValidImage(image)) throw new InvalidOperationException("Unsupported guide image");
+        return image;
+    }
 
     /// <summary>不记录请求内容、凭据和可能含有私有字段的响应正文。</summary>
     internal async Task<string> SendAsync(HttpRequestMessage message, string? apiKey, CancellationToken token)

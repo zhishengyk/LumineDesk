@@ -13,6 +13,10 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
     private readonly IFreeResearch _free = freeResearch ?? new FreeResearch();
 
     /// <inheritdoc />
+    public Task<SiteResults> QuerySitesAsync(SupervisorSettings options, SiteQuery query, CancellationToken token)
+        => new CommunitySearch(http).QueryAsync(options, query, token);
+
+    /// <inheritdoc />
     public Task<GuideEngine[]> EnginesAsync(SupervisorSettings options, CancellationToken token) =>
         options.Enabled && options.SearchEnabled && options.Provider is SearchProvider.Auto or SearchProvider.FreeResearch
             ? _free.EnginesAsync(token) : Task.FromResult(Array.Empty<GuideEngine>());

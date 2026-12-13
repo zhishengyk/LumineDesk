@@ -1,0 +1,168 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LumineDesk.Core.Configuration;
+using LumineDesk.Core.Ports;
+using LumineDesk.Infrastructure.Advisor;
+
+namespace LumineDesk.Infrastructure.Tests.ModelServer;
+
+/// <summary>在本地模拟公开站点和助手模型，覆盖联查、独立失败和按编号阅读。</summary>
+public sealed class CommunitySearchTests
+{
+    /// <summary>没有本地资料路径，也没有外部插件配置。</summary>
+    private readonly SupervisorSettings _settings = new()
+    {
+        Enabled = true, SearchEnabled = true, Provider = SearchProvider.Community, WikiProject = "demo",
+        ForumGameId = "7", BaseUrl = "https://model.example/v1", ApiKey = "test-only", Model = "fake",
+    };
+
+    /// <summary>匿名全文检索的固定路径。</summary>
+    private const string Wiki = "/demo/api.php";
+
+    /// <summary>社区公开查询路径。</summary>
+    private const string Forum = "/post/wapi/searchPosts";
+
+    /// <summary>模拟接到一步工具请求的助手。</summary>
+    private static JsonArray Tool(string name, object args) => new(new JsonObject
+    {
+        ["id"] = "example", ["function"] = new JsonObject
+        {
+            ["name"] = name, ["arguments"] = JsonSerializer.Serialize(args),
+        },
+    });
+
+    /// <summary>目录、章节、系列名称分别出现，命中的步骤在折叠内容内。</summary>
+    private static StubHandler Responses()
+    {
+        var handler = new StubHandler();
+        var wikiText = """
+            <div>目录中的系列任务</div><h3><span id="系列任务">系列任务</span></h3>
+            <li><a title="大章">大章</a></li><li><a title="短篇">短篇</a></li>
+            <h3>后续</h3><a title="下篇">下篇</a><p>查看石门</p>
+            """;
+        handler.Json(Wiki, """{"query":{"search":[{"title":"小路","snippet":"<b>查看</b>石门"}]}}""",
+            configure: _ => handler.Json(Wiki, JsonSerializer.Serialize(new { parse = new { text = wikiText } })));
+        var content = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "2、查看石门\n先看指示灯\n" },
+            new { insert = new { image = "456" } },
+            new { insert = new { image = "https://unknown.example/asset.jpg" } },
+            new { insert = "3、继续前进\n" },
+        });
+        var ops = JsonSerializer.Serialize(new[] { new { insert = new { fold = new { content }, backup_text = "备用" } } });
+        var body = new { retcode = 0, data = new { posts = new object[]
+        {
+            new { post = new { post_id = "bad", subject = "无效" } },
+            new { post = new { post_id = "123", subject = "路线", content = "简介", structured_content = ops },
+                image_list = new[] { new { image_id = 456, url = "https://upload-bbs.miyoushe.com/upload/a.jpg" } } },
+        } } };
+        return handler.Json(Forum, JsonSerializer.Serialize(body));
+    }
+
+    /// <summary>首条推荐来自折叠段，原文按需读图，日志及下一次观察均不保存正文或读页凭据。</summary>
+    [Fact]
+    public async Task LiveSourcesAndFiguresAreOnlyAvailableDuringThisTurn()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var handler = Responses();
+            using var http = new AdvisorHttp(handler);
+            var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http));
+            var tools = new AdvisorTools(_settings, input, new AdvisorTrace(folder.FullName));
+            var schema = JsonSerializer.Serialize(tools.Schemas());
+            Assert.Contains("site_search", schema);
+            Assert.Contains("site_read", schema);
+            Assert.DoesNotContain("guide_search", schema);
+            Assert.DoesNotContain("web_search", schema);
+            Assert.DoesNotContain("savedOnly", schema);
+            var messages = new List<object>();
+            await tools.RespondAsync(Tool("site_search", new { stepText = "查看石门", count = 1 }), messages, default);
+            var reply = JsonNode.Parse(JsonSerializer.Serialize(messages.Last()))!["content"]!.GetValue<string>();
+            var result = JsonNode.Parse(reply)!;
+            Assert.Equal("短篇", result["series"]!.GetValue<string>());
+            var article = Assert.Single(result["results"]!.AsArray());
+            Assert.Equal("Miyoushe", article!["via"]!.GetValue<string>());
+            Assert.Contains("先看指示灯", article["snippet"]!.GetValue<string>());
+            Assert.Equal(3, handler.Requests.Count);
+            Assert.Contains("keyword=短篇", Uri.UnescapeDataString(handler.Requests.Last().Uri.Query));
+            Assert.All(handler.Requests, request => Assert.False(request.Headers.ContainsKey("Authorization")));
+            messages.Clear();
+            var read = Tool("site_read", new { sourceId = 1, find = "先看" });
+            await tools.RespondAsync(read, messages, default);
+            var page = JsonNode.Parse(JsonNode.Parse(JsonSerializer.Serialize(messages.Last()))!["content"]!.GetValue<string>())!;
+            Assert.Single(page["figures"]!.AsArray());
+            Assert.Contains("继续前进", page["text"]!.GetValue<string>());
+            Assert.DoesNotContain("备用", page["text"]!.GetValue<string>());
+            Assert.Equal(3, handler.Requests.Count);
+            var finish = tools.Finish(new JsonObject
+            {
+                ["sourceIds"] = new JsonArray(1),
+                ["sourceEvidence"] = new JsonArray(new JsonObject { ["sourceId"] = 1, ["quote"] = "先看指示灯" }),
+            });
+            Assert.True(Assert.Single(finish.Citations!).QuoteFound);
+            Assert.Null(finish.Citations![0].Quote);
+            Assert.Null(finish.GuideReference);
+            var log = File.ReadAllText(Assert.Single(folder.GetFiles()).FullName);
+            Assert.DoesNotContain("先看指示灯", log);
+            Assert.DoesNotContain("search_results", log);
+            messages.Clear();
+            await new AdvisorTools(_settings, input).RespondAsync(read, messages, default);
+            Assert.Contains("from this turn", JsonSerializer.Serialize(messages.Last()));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    /// <summary>不同章节有同名步骤时采用模型给出的任务名，避免默认选错第一个词条。</summary>
+    [Fact]
+    public async Task QuestNameDisambiguatesSharedSteps()
+    {
+        var handler = Responses();
+        handler.Json(Wiki, """{"query":{"search":[{"title":"旧城"},{"title":"小路"}]}}""",
+            configure: _ => handler.Json(Wiki, """{"parse":{"text":"<p>查看石门</p>"}}"""));
+        using var http = new AdvisorHttp(handler);
+        var result = await new GuideSearch(http).QuerySitesAsync(_settings, new("小路", "查看石门"), default);
+        Assert.Contains("page=小路", Uri.UnescapeDataString(handler.Requests[1].Uri.Query));
+        Assert.Equal(3, result.Articles.Length);
+    }
+
+    /// <summary>一个站点失败不丢弃另一个站点的检索结果，不访问网页搜索。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneSiteMayFailIndependently(bool wikiFails)
+    {
+        var handler = Responses().Json(wikiFails ? Wiki : Forum, "{}", HttpStatusCode.Forbidden);
+        using var http = new AdvisorHttp(handler);
+        var result = await new GuideSearch(http).QuerySitesAsync(_settings, new("短篇", "查看石门"), default);
+        Assert.Equal(wikiFails ? "unavailable" : "ok", result.WikiStatus);
+        Assert.Equal(wikiFails ? "ok" : "unavailable", result.ForumStatus);
+        var doc = Assert.Single(result.Articles);
+        Assert.Contains("查看石门", (await doc.Read(default)).Body);
+        Assert.All(handler.Requests, call => Assert.Contains(call.Uri.AbsolutePath, new[] { Wiki, Forum }));
+    }
+
+    /// <summary>只查指定站，过滤私有检索词、恶意项目名和无效参数，遵守取消。</summary>
+    [Fact]
+    public async Task NoExternalCallsForRejectedOrCancelledRequests()
+    {
+        var handler = Responses();
+        using var http = new AdvisorHttp(handler);
+        var search = new GuideSearch(http);
+        await Assert.ThrowsAsync<ArgumentException>(() => search.QuerySitesAsync(_settings, new("safe", "token abc"), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => search.QuerySitesAsync(_settings, new("safe", Site: "unknown"), default));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => search.QuerySitesAsync(_settings, new("safe"), new(true)));
+        _settings.WikiProject = "../other";
+        _settings.ForumGameId = "7&override=1";
+        var invalid = await search.QuerySitesAsync(_settings, new("safe"), default);
+        Assert.Empty(invalid.Articles);
+        Assert.Empty(handler.Requests);
+        _settings.ForumGameId = "7";
+        await search.QuerySitesAsync(_settings, new("短篇", Site: "miyoushe", Page: 2), default);
+        Assert.Contains("page=2", Assert.Single(handler.Requests).Uri.Query);
+        _settings.SearchEnabled = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => search.QuerySitesAsync(_settings, new("短篇"), default));
+        Assert.Single(handler.Requests);
+    }
+}

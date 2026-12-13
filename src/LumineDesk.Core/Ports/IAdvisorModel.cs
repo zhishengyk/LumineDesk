@@ -82,9 +82,23 @@ public sealed record GuideRequest(string Query, int? Count = null, string? Objec
 /// <summary>本机插件公开的网页搜索引擎和配置条件。只传变量名，不含变量值。</summary>
 public sealed record GuideEngine(string Id, string Mode, bool Configured, string[] Requirements);
 
+/// <summary>助手按需指定站点、公开游戏词、原文和分页。未指定站点时可联查。</summary>
+public sealed record SiteQuery(string? Query = null, string? StepText = null, string? Site = null,
+    int? Count = null, int? Page = null);
+
+/// <summary>仅限当次观察的文章。正文可由站点查询自带，也可按助手要求再读取。</summary>
+public sealed record SiteArticle(GuideSource Source, Func<CancellationToken, Task<GuidePage>> Read);
+
+/// <summary>各站状态分别返回，保留另一站已经获得的结果。</summary>
+public sealed record SiteResults(SiteArticle[] Articles, string WikiStatus, string ForumStatus, string? Series);
+
 /// <summary>按公开检索词查询资料，不接收画面或动作历史。</summary>
 public interface IGuideSearch
 {
+    /// <summary>查询指定的攻略社区，与通用网页搜索和本地检索隔离。</summary>
+    Task<SiteResults> QuerySitesAsync(SupervisorSettings options, SiteQuery query, CancellationToken token)
+        => throw new NotSupportedException();
+
     /// <summary>列出引擎选择条件，不进行实际搜索。</summary>
     Task<GuideEngine[]> EnginesAsync(SupervisorSettings options, CancellationToken token) =>
         Task.FromResult(Array.Empty<GuideEngine>());

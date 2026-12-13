@@ -1,0 +1,120 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LumineDesk.Core.Configuration;
+using LumineDesk.Core.Ports;
+
+namespace LumineDesk.Infrastructure.Advisor;
+
+/// <summary>站内查询和读取共用本轮来源编号，既不回退到通用搜索也不把文章写入本地库。</summary>
+internal sealed partial class AdvisorTools
+{
+    /// <summary>只有用户选择直查模式时才提供专用的工具定义。</summary>
+    internal bool IsCommunity => settings.Provider == SearchProvider.Community;
+
+    /// <summary>按本轮来源保管读页能力，助手无法传入链接。</summary>
+    private readonly Dictionary<int, SiteArticle> _articles = [];
+
+    /// <summary>同轮重复读某张图或某个段落时复用同一版本的文章。</summary>
+    private readonly Dictionary<int, GuidePage> _documents = [];
+
+    /// <summary>清楚标识是否已经查到本步，实际检索由模型决定。</summary>
+    private string SiteReview => (_lookup ?? input.LastStepSearch) switch
+    {
+        null => "新步骤可用 site_search 查站内攻略。",
+        { Returned: 0 } => "上次站内无结果，可换任务名或指定站点。",
+        { TitleOrSnippetMatches: 0 } => "上次摘要未逐字命中，核对任务原文。",
+        _ => "",
+    };
+
+    /// <summary>无 URL 参数。自动联查或按站点查询时可指定返回数及页码。</summary>
+    private static readonly JsonNode SiteSearch = JsonNode.Parse("""
+        {"type":"function","function":{"name":"site_search",
+        "description":"Live anonymous guide lookup. Use public game terms only. Provide stepText or query. Auto finds the BWIKI series for a step and searches Miyoushe posts for it. To search one site explicitly use bwiki or miyoushe. Links and player information are not accepted.",
+        "parameters":{"type":"object","properties":{
+          "stepText":{"type":"string","description":"Visible step text without distance. Used for exact matching."},
+          "query":{"type":"string","description":"Quest name to disambiguate identical steps. If the series is wrong, set site=miyoushe and use the exact series title as query."},
+          "site":{"type":"string","enum":["auto","bwiki","miyoushe"]},
+          "count":{"type":"integer","minimum":1,"description":"Number of ranked results to return. Omit for the whole page."},
+          "page":{"type":"integer","minimum":1,"description":"Page number within the selected site. Auto pages Miyoushe."}
+        },"additionalProperties":false}}}
+        """)!;
+
+    /// <summary>支持按文本定位，再按原页序号取配图。图像不会进入下一轮。</summary>
+    private static readonly JsonNode SiteRead = JsonNode.Parse("""
+        {"type":"function","function":{"name":"site_read",
+        "description":"Read a sourceId from site_search in this turn. Omit find to read from the beginning or supply an exact phrase to jump to its line. Figures are listed in order. Request imageId to compare a guide illustration with the live scene.",
+        "parameters":{"type":"object","properties":{
+          "sourceId":{"type":"integer","minimum":1},"find":{"type":"string"},
+          "offset":{"type":"integer","minimum":0},"maxCharacters":{"type":"integer","minimum":1},
+          "imageId":{"type":"integer","minimum":1}
+        },"required":["sourceId"],"additionalProperties":false}}}
+        """)!;
+
+    /// <summary>分配本轮编号，记录状态和公开来源类型，正文和摘录不参与历史搜索缓存。</summary>
+    private async Task<string> SearchSitesAsync(JsonObject args, CancellationToken token)
+    {
+        var query = args.Deserialize<SiteQuery>(Json) ?? throw new JsonException();
+        var step = query.StepText?.Trim();
+        var keyword = query.Query?.Trim() ?? "";
+        if (!GuideSearch.IsPublicQuery(new(keyword + " " + step)) || query.Count <= 0 || query.Page <= 0)
+            return "Use public game terms, a positive page and a positive count.";
+        _webCalls++;
+        _lookup = new(keyword, step, null, null, false);
+        var response = await input.Search!.QuerySitesAsync(settings, query, token).ConfigureAwait(false);
+        var results = response.Articles.Select(article =>
+        {
+            var source = article.Source;
+            var id = _sources.Count + 1;
+            _sources.Add(source);
+            _articles.Add(id, article);
+            if (!string.IsNullOrWhiteSpace(step)) _stepText.Add(id, step);
+            var match = !string.IsNullOrWhiteSpace(step) && (source.Snippet.Contains(step, StringComparison.OrdinalIgnoreCase)
+                || source.Title.Contains(step, StringComparison.OrdinalIgnoreCase));
+            return new { sourceId = id, source.Via, source.Title, source.Url, source.Snippet, containsStep = match };
+        }).ToArray();
+        var matches = results.Count(r => r.containsStep);
+        _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches };
+        Log("site_search", new { response.WikiStatus, response.ForumStatus, linkedSeries = response.Series != null,
+            returned = results.Length, matches, sources = results.Select(r => new { r.sourceId, r.Via, r.containsStep }) });
+        return JsonSerializer.Serialize(new { response.WikiStatus, response.ForumStatus, response.Series, results }, Json);
+    }
+
+    /// <summary>先检查来源再取得正文或图片，未找到匹配词与请求失败分别回报。</summary>
+    private async Task<string> ReadSiteAsync(JsonObject args, List<object> images, CancellationToken token)
+    {
+        var id = args["sourceId"]?.GetValue<int>() ?? 0;
+        if (!_articles.TryGetValue(id, out var article)) return "Use a site_search sourceId from this turn.";
+        if (!_documents.TryGetValue(id, out var document))
+        {
+            _webCalls++;
+            document = await article.Read(token).ConfigureAwait(false);
+            _documents.Add(id, document);
+            _figures.Add(id, document.Figures);
+        }
+        if (args["imageId"] is { } picture)
+        {
+            var index = picture.GetValue<int>();
+            if (index < 1 || index > document.Figures.Length) return "Select a listed site_read imageId.";
+            return await ReadFigureAsync(id, index, false, images, token).ConfigureAwait(false);
+        }
+        var body = document.Body;
+        var phrase = args["find"]?.GetValue<string>()?.Trim();
+        var limit = args["maxCharacters"]?.GetValue<int>();
+        var offset = args["offset"]?.GetValue<int>() ?? 0;
+        if (offset < 0 || limit <= 0) throw new ArgumentException("Invalid article range");
+        if (!string.IsNullOrWhiteSpace(phrase))
+        {
+            var hit = body.IndexOf(phrase, Math.Min(offset, body.Length), StringComparison.OrdinalIgnoreCase);
+            if (hit < 0) return "Phrase not found. Try another phrase or omit find.";
+            offset = Math.Max(offset, body.LastIndexOf('\n', hit) + 1);
+        }
+        var text = PageText.Read(body, false, offset, limit);
+        int? nextOffset = offset + text.Length < body.Length ? offset + text.Length : null;
+        if (!_pages.TryGetValue(id, out var fragments)) _pages.Add(id, fragments = []);
+        fragments.Add(text);
+        var figures = document.Figures.Select((f, i) => new { imageId = i + 1, f.Caption }).ToArray();
+        var match = _stepText.TryGetValue(id, out var step) && text.Contains(step, StringComparison.OrdinalIgnoreCase);
+        Log("site_read", new { sourceId = id, article.Source.Via, offset, characters = text.Length, figures = figures.Length, containsStep = match });
+        return JsonSerializer.Serialize(new { sourceId = id, text, offset, nextOffset, figures, containsStep = match }, Json);
+    }
+}

@@ -27,6 +27,12 @@ public sealed class SupervisorSettings
     /// <summary>用户自定义的 JSON 搜索接口地址。</summary>
     public string SearchUrl { get; set; } = "";
 
+    /// <summary>站内直查的 BWIKI 项目短名，留空不使用该站。</summary>
+    public string WikiProject { get; set; } = "";
+
+    /// <summary>米游社公开社区的数字游戏编号，留空不使用该站。</summary>
+    public string ForumGameId { get; set; } = "";
+
     /// <summary>为后台工作者冻结当前值。</summary>
     public SupervisorSettings Copy() => (SupervisorSettings)MemberwiseClone();
 
@@ -51,4 +57,6 @@ public enum SearchProvider
     Custom,
     /// <summary>仅从本机当前游戏的资料库检索。</summary>
     Library,
+    /// <summary>仅按需查询已设置的攻略站，不访问本地资料。</summary>
+    Community,
 }

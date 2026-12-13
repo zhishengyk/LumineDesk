@@ -407,7 +407,7 @@ public class CompositionTests
         Assert.Empty(assistant.ApiKey);
         assistant.Enabled = true;
         assistant.SearchEnabled = true;
-        Assert.Equal(["Auto", "FreeResearch", "Custom", "Library"], Enum.GetNames<SearchProvider>());
+        Assert.Equal(["Auto", "FreeResearch", "Custom", "Library", "Community"], Enum.GetNames<SearchProvider>());
         Assert.Equal((int)SearchProvider.Auto, assistant.Provider);
         assistant.Provider = (int)SearchProvider.FreeResearch;
         Assert.False(assistant.UseCustomSearch);
@@ -416,6 +416,14 @@ public class CompositionTests
         assistant.Provider = (int)SearchProvider.Library;
         Assert.False(assistant.UseCustomSearch);
         Assert.Equal(SearchProvider.Library, current.Supervisor.Provider);
+        Assert.False(assistant.UseCommunity);
+        assistant.Provider = (int)SearchProvider.Community;
+        assistant.WikiProject = "demo";
+        assistant.ForumGameId = "45";
+        Assert.True(assistant.UseCommunity);
+        Assert.False(assistant.UseCustomSearch);
+        Assert.Equal("demo", current.Supervisor.WikiProject);
+        Assert.Equal("45", current.Supervisor.ForumGameId);
         Assert.True(current.Supervisor.Enabled);
         assistant.Enabled = false;
         assistant.SearchEnabled = false;
