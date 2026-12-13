@@ -223,6 +223,42 @@ public sealed class GuideToolTests
         finally { folder.Delete(true); }
     }
 
+    /// <summary>查到界面通知时仍然报告零命中。助手可按需查看精简目录或明确关闭目录。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LocalMissCanOfferUncitedCatalog(bool catalogOnMiss)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var entry = new GuideLibrary.Entry("bridge", "River", ["Cross the bridge"],
+                "Walk downstream", "https://guide.example/x");
+            File.WriteAllText(Path.Combine(folder.FullName, "game.json"), JsonSerializer.Serialize(new[]
+            {
+                entry, entry with { Id = "trail", Title = "Path" },
+            }));
+            _settings.Provider = SearchProvider.Library;
+            var tools = new AdvisorTools(_settings, new("game", "goal", [1]), library: new(folder.FullName));
+            var arguments = JsonSerializer.Serialize(new { stepText = "Game saved", count = 1, catalogOnMiss });
+            var call = JsonSerializer.SerializeToNode(new { id = "t", function = new { name = "guide_search", arguments } });
+            var messages = new List<object>();
+            Assert.Null(await tools.RespondAsync(new JsonArray(call), messages, default));
+            var message = JsonSerializer.SerializeToNode(messages)![1]!["content"]!.GetValue<string>();
+            var answer = JsonNode.Parse(message)!;
+            Assert.Equal("no_match", answer["status"]!.ToString());
+            Assert.Empty(answer["results"]!.AsArray());
+            Assert.DoesNotContain(entry.Text, message);
+            if (catalogOnMiss) Assert.Equal(entry.Id, Assert.Single(answer["catalog"]!.AsArray())!["id"]!.ToString());
+            else Assert.Null(answer["catalog"]);
+            var result = tools.Finish(new());
+            Assert.Empty(result.Sources!);
+            Assert.Equal(0, result.Lookup!.Returned);
+            Assert.Null(result.Lookup.LibraryEntryId);
+        }
+        finally { folder.Delete(true); }
+    }
+
     /// <summary>计划和发送分开记录。只有上轮未交接时才提示，绝不自动产生消息。</summary>
     [Fact]
     public void BlockedPlanFeedbackFollowsDeliveryReceipt()

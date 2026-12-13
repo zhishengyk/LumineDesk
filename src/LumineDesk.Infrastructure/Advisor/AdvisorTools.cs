@@ -108,7 +108,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         (_lookup ?? input.LastStepSearch) switch
         {
             null => "本步暂无检索记录，可用 guide_search。",
-            { Returned: 0 } => "未命中本地攻略。",
+            { Returned: 0 } => "上次未命中，请核对当前任务步骤。可用 guide_search 列目录。",
             _ => "",
         };
     /// <summary>历史、模型输出和网页在输入中作为普通数据。</summary>
@@ -220,7 +220,12 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private static readonly JsonNode LocalSearch = JsonNode.Parse("""
         {"type":"function","function":{"name":"guide_search",
         "description":"Search local guides for this game by current step or keywords. Empty arguments list the catalog. Omit count for all matches. Check exactStep against the current task.",
-        "parameters":{"type":"object","properties":{"query":{"type":"string"},"stepText":{"type":"string","description":"Exact step shown in the game, without distance. similarStep is a possible misreading only."},"count":{"type":"integer","minimum":1},"remember":{"type":"boolean","description":"Reuse a unique exact match while tracking this step. Default true. Set false for a one-time lookup."}},"additionalProperties":false}}}
+        "parameters":{"type":"object","properties":{
+          "query":{"type":"string"},"stepText":{"type":"string","description":"Verbatim current task step without distance, notification or goal. similarStep is a possible misreading only."},
+          "count":{"type":"integer","minimum":1},
+          "catalogOnMiss":{"type":"boolean","description":"Include a separate list of entry ids and titles on no match. Default true."},
+          "remember":{"type":"boolean","description":"Reuse a unique exact match while tracking this step. Default true. Set false for a one-time lookup."}
+        },"additionalProperties":false}}}
         """)!;
 
     /// <summary>只接受资料库中的固定条目及配图编号。</summary>
@@ -486,7 +491,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         var step = args["stepText"]?.GetValue<string>().Trim();
         var imageId = search ? null : args["imageId"]?.GetValue<int>();
         var index = search && query.Length == 0 && string.IsNullOrEmpty(step);
-        var entries = search ? Catalog.Find(query, step, args["count"]?.GetValue<int>()) :
+        var count = args["count"]?.GetValue<int>();
+        var entries = search ? Catalog.Find(query, step, count) :
             Catalog.Entries.Where(e => e.Id == id).ToArray();
         if (imageId is { } number && entries.Length == 1)
         {
@@ -510,8 +516,12 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             _lookup = new(query, step, entries.Length, exact, true, keep ? entries.First(e => e.Matches(step)).Id : null);
         }
         var status = Catalog.Status != "ready" ? Catalog.Status : entries.Length == 0 ? "no_match" : "ok";
-        Log(name, new { status, index, imageId, returned = entries.Length, exact, similar, ids = entries.Select(e => e.Id) });
-        return JsonSerializer.Serialize(new { status, results }, Json);
+        // 目录只用于发现条目。不分配来源编号，也不把零命中伪装成成功。
+        var catalog = search && !index && status == "no_match" && args["catalogOnMiss"]?.GetValue<bool>() != false
+            ? Catalog.Find("", null, count).Select(e => new { e.Id, e.Title }).ToArray() : null;
+        Log(name, new { status, index, imageId, returned = entries.Length, exact, similar,
+            ids = entries.Select(e => e.Id), catalogCount = catalog?.Length });
+        return JsonSerializer.Serialize(new { status, results, catalog }, Json);
     }
 
     /// <summary>工具结果回到当前对话，本地资料库分支不经过外部检索接口。</summary>
