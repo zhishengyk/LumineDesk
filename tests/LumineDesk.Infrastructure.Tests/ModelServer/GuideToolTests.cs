@@ -39,6 +39,8 @@ public sealed class GuideToolTests
         internal readonly List<GuideRequest> Queries = [];
         /// <summary>每次正文的来源和读取范围。</summary>
         internal readonly List<(string, int, int?)> Pages = [];
+        /// <summary>用于验证未选择的插图不会被加载。</summary>
+        internal int ImageReads;
 
         /// <inheritdoc />
         public Task<GuideSource[]> SearchAsync(GuideRequest request, CancellationToken token)
@@ -56,6 +58,67 @@ public sealed class GuideToolTests
             Pages.Add((url, offset, length));
             return Task.FromResult("source-page-text");
         }
+
+        /// <inheritdoc />
+        public async Task<GuidePage> ReadPageAsync(string url, int offset, int? length, CancellationToken token) =>
+            new(await FetchAsync(url, offset, length, token), [new("route map", ct =>
+            {
+                ct.ThrowIfCancellationRequested();
+                ImageReads++;
+                return Task.FromResult(new GuideImage("image/webp", [1, 2, 3]));
+            })]);
+    }
+
+    /// <summary>提取说明和懒加载地址，不改变可见正文及偏移，也不暴露隐藏图片。</summary>
+    [Fact]
+    public void PageImagesDoNotAffectTextPaging()
+    {
+        const string html = """
+            <head><img src="hidden"></head><p>Start<img alt="A &amp; B" data-src='/map?a=1&amp;b=2' src="blank">end</p>
+            <script>let img = '<img src="secret">'</script><img src=/b.png title='B'>
+            """;
+        var found = new List<(string, string)>();
+        Assert.Equal("end", PageText.Read(html, true, 5, 3, (src, alt) => found.Add((src, alt))));
+        Assert.Equal([("/map?a=1&b=2", "A & B"), ("/b.png", "B")], found);
+        Assert.False(FreeResearch.ValidImage(new("image/jpeg", "<html>"u8.ToArray())));
+        Assert.False(FreeResearch.ValidImage(new("image/png", "RIFF1234WEBP"u8.ToArray())));
+        Assert.True(FreeResearch.ValidImage(new("image/webp", "RIFF1234WEBP"u8.ToArray())));
+    }
+
+    /// <summary>按同轮来源和编号选图，拦截错页和越界编号。配图先于刷新后的游戏画面。</summary>
+    [Fact]
+    public async Task GuideFiguresAreOnDemandAndBoundToTheirSource()
+    {
+        const string chat = "/v1/chat/completions";
+        var plugin = new Plugin();
+        var transport = new StubHandler();
+        _settings.Provider = SearchProvider.FreeResearch;
+        using var http = new AdvisorHttp(transport);
+        var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http, plugin),
+            Refresh: _ => Task.FromResult(new AdvisorView([4], 99, 2, new BriefNotice())));
+        var turns = new Queue<string>([
+            Call("web_search", new { query = "route" }),
+            Call("web_fetch", new { sourceId = 1 }),
+            Call("web_fetch", new { sourceId = 2, imageId = 1 }),
+            Call("web_fetch", new { sourceId = 1, imageId = 2 }),
+            Call("web_fetch", new { sourceId = 1, imageId = 1 }),
+            Call("send_to_lumine", new { message = "Continue" }),
+        ]);
+        void Route()
+        {
+            if (turns.TryDequeue(out var json)) transport.Json(chat, json, configure: _ => Route());
+        }
+        Route();
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        Assert.Equal(3, result.SearchCount);
+        Assert.Equal(1, plugin.ImageReads);
+        Assert.Single(plugin.Pages);
+        var messages = JsonNode.Parse(transport.Requests.Last().Body)!["messages"]!.AsArray();
+        Assert.Contains("route map", messages.ToString());
+        var content = messages.Last()!["content"]!.AsArray();
+        Assert.Contains("Public guide image", content[0]!["text"]!.ToString());
+        Assert.Equal("data:image/webp;base64,AQID", content[1]!["image_url"]!["url"]!.ToString());
+        Assert.Equal("data:image/jpeg;base64,BA==", content.Last()!["image_url"]!["url"]!.ToString());
     }
 
     /// <summary>模拟助手接口的函数调用回复。</summary>

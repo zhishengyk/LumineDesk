@@ -45,6 +45,15 @@ public sealed record AdvisorHint(string Text, bool Replan, string? TurnId = null
 /// <summary>搜索服务提供的链接与摘要。</summary>
 public sealed record GuideSource(string Title, string Url, string Snippet, string Via = "");
 
+/// <summary>正文和可按需调取的公开插图。正文的分段坐标不受插图影响。</summary>
+public sealed record GuidePage(string Body, GuideFigure[] Figures);
+
+/// <summary>插图只由读取原页的服务按需获取，不允许助手提供网络地址。</summary>
+public sealed record GuideFigure(string Caption, Func<CancellationToken, Task<GuideImage>> Read);
+
+/// <summary>已验证类型的公开网页图片，仅供本轮助手参考。</summary>
+public sealed record GuideImage(string MediaType, byte[] Content);
+
 /// <summary>所有检索参数由模型选择。未指定数量时沿用所选服务的默认值。</summary>
 public sealed record GuideRequest(string Query, int? Count = null, string? Objective = null, int? Page = null, int? Depth = null);
 
@@ -57,6 +66,10 @@ public interface IGuideSearch
     /// <summary>只读取本轮已返回的搜索结果，选择支持正文接口的服务时才提供。</summary>
     Task<string> FetchAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
         CancellationToken token) => throw new NotSupportedException();
+
+    /// <summary>取正文及其插图索引，兼容只提供纯文字的服务。</summary>
+    async Task<GuidePage> ReadPageAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
+        CancellationToken token) => new(await FetchAsync(options, source, offset, maxCharacters, token).ConfigureAwait(false), []);
 }
 
 /// <summary>按任务隔离的进度摘要存储，调用方在后台线程访问。</summary>

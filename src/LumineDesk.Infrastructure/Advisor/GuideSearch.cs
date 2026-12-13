@@ -51,13 +51,18 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
     }
 
     /// <inheritdoc />
-    public Task<string> FetchAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
+    public async Task<string> FetchAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
+        CancellationToken token) =>
+        (await ReadPageAsync(options, source, offset, maxCharacters, token).ConfigureAwait(false)).Body;
+
+    /// <inheritdoc />
+    public Task<GuidePage> ReadPageAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
         CancellationToken token)
     {
         if (!options.Enabled || !options.SearchEnabled || options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch) ||
             source.Via != "FreeResearch" || !PublicUrl(source.Url) || offset < 0 || maxCharacters is <= 0)
             throw new ArgumentException("Invalid fetch");
-        return _free.FetchAsync(source.Url, offset, maxCharacters, token);
+        return _free.ReadPageAsync(source.Url, offset, maxCharacters, token);
     }
 
     /// <summary>验证公开检索参数，不限制搜索词长度和自然语言标点。</summary>
@@ -67,7 +72,7 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
             @"(?i)https?://|www\.|[\w.+-]+@[\w.-]+|\b(?:uid|token|password|bearer)\b|api[_ -]?key|\bsk-|账号|密码|密钥|\d{5,}");
 
     /// <summary>不把凭据、本地目标或非网页协议当成可浏览的结果。</summary>
-    private static bool PublicUrl(string url) =>
+    internal static bool PublicUrl(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var link) && link.Scheme is "http" or "https" &&
         link.HostNameType == UriHostNameType.Dns && link.Host.Contains('.') && !link.IsLoopback &&
         !link.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) && link.UserInfo.Length == 0;

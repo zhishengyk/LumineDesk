@@ -13,6 +13,10 @@ public interface IFreeResearch
 
     /// <summary>读取此前检索到的页面。</summary>
     Task<string> FetchAsync(string url, int offset, int? length, CancellationToken token);
+
+    /// <summary>旧版插件只返回文字，支持网页插图的实现同时返回按需读取接口。</summary>
+    async Task<GuidePage> ReadPageAsync(string url, int offset, int? length, CancellationToken token) =>
+        new(await FetchAsync(url, offset, length, token).ConfigureAwait(false), []);
 }
 
 /// <summary>调用本机安装的 dsh-free-search MCP 实现。参数只通过标准输入交接。</summary>
@@ -25,7 +29,28 @@ internal sealed class FreeResearch : IFreeResearch
         const api = await import(pathToFileURL(process.argv[1]).href);
         const task = JSON.parse(readFileSync(0, 'utf8'));
         const write = data => process.stdout.write(JSON.stringify(data) + '\n', () => process.exit(0));
-        if (task.url) {
+        if (task.figure) {
+          const { assertPublicUrl, makeSafeLookup } = await import(new URL('./ssrf.js', pathToFileURL(process.argv[1])).href);
+          const { get } = await import('node:https');
+          const url = new URL(task.figure);
+          if (url.protocol !== 'https:' || url.username || url.password || url.port) throw new Error('Invalid image URL');
+          await assertPublicUrl(url.href);
+          const response = await new Promise((resolve, reject) => get(url, {
+            lookup: makeSafeLookup(), agent: false, signal: AbortSignal.timeout(20000),
+            headers: { Accept: 'image/jpeg,image/png,image/webp' }
+          }, resolve).on('error', reject));
+          const mediaType = response.headers['content-type']?.split(';')[0].trim().toLowerCase();
+          if (response.statusCode !== 200 || !['image/jpeg','image/png','image/webp'].includes(mediaType))
+            throw new Error('Unsupported image response');
+          let size = 0;
+          const chunks = [];
+          for await (const chunk of response) {
+            size += chunk.length;
+            if (size > 8 * 1024 * 1024) throw new Error('Image too large');
+            chunks.push(chunk);
+          }
+          write({ mediaType, content: Buffer.concat(chunks).toString('base64') });
+        } else if (task.url) {
           const provider = await import(new URL('./fetch_provider.js', pathToFileURL(process.argv[1])).href)
             .catch(e => { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; });
           if (provider?.createFetchProvider) {
@@ -37,7 +62,7 @@ internal sealed class FreeResearch : IFreeResearch
             });
             const result = await client.fetch({ url: task.url }, undefined);
             if (result.statusCode < 200 || result.statusCode >= 300) throw new Error('Unreadable page');
-            write({ html: result.body.kind === 'html', text: result.body.content });
+            write({ html: result.body.kind === 'html', text: result.body.content, url: result.url });
           } else {
             const raw = await api.fetchWeb({ url: task.url, max_chars: Number.MAX_SAFE_INTEGER });
             const text = raw.replace(/^URL: [^\n]+\nStatus: [^\n]+\n\n/, '');
@@ -78,15 +103,45 @@ internal sealed class FreeResearch : IFreeResearch
         CallAsync<GuideSource[]>(new { request.Query, request.Count, request.Depth, request.Objective }, token);
 
     /// <inheritdoc />
-    public async Task<string> FetchAsync(string url, int offset, int? length, CancellationToken token)
+    public async Task<string> FetchAsync(string url, int offset, int? length, CancellationToken token) =>
+        (await ReadPageAsync(url, offset, length, token).ConfigureAwait(false)).Body;
+
+    /// <inheritdoc />
+    public async Task<GuidePage> ReadPageAsync(string url, int offset, int? length, CancellationToken token)
     {
         var page = await CallAsync<Document>(new { url }, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return PageText.Read(page.Text, page.Html, offset, length);
+        var figures = new List<GuideFigure>();
+        var text = PageText.Read(page.Text, page.Html, offset, length, (src, caption) =>
+        {
+            if (!Uri.TryCreate(new Uri(page.Url ?? url), src, out var address) ||
+                address.Scheme != Uri.UriSchemeHttps || !address.IsDefaultPort || !GuideSearch.PublicUrl(address.AbsoluteUri) ||
+                address.AbsolutePath.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) return;
+            figures.Add(new(caption, ct => ReadImageAsync(address.AbsoluteUri, ct)));
+        });
+        return new(text, figures.ToArray());
     }
 
+    /// <summary>按文件头核对实际数据，避免把网页或其他文件送入模型的图像接口。</summary>
+    private static async Task<GuideImage> ReadImageAsync(string url, CancellationToken token)
+    {
+        var image = await CallAsync<GuideImage>(new { figure = url }, token).ConfigureAwait(false);
+        if (!ValidImage(image)) throw new InvalidOperationException("Unsupported image");
+        return image;
+    }
+
+    /// <summary>只接受图片类型与文件标识一致的静态格式。</summary>
+    internal static bool ValidImage(GuideImage image) => image.MediaType switch
+    {
+        "image/jpeg" => image.Content is [0xff, 0xd8, 0xff, ..],
+        "image/png" => image.Content is [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, ..],
+        "image/webp" => image.Content.Length >= 12 && image.Content.AsSpan(0, 4).SequenceEqual("RIFF"u8) &&
+            image.Content.AsSpan(8, 4).SequenceEqual("WEBP"u8),
+        _ => false,
+    };
+
     /// <summary>插件已完成公开地址检查和文本解码，保留内容类型以免误处理纯文本。</summary>
-    private sealed record Document(bool Html, string Text);
+    private sealed record Document(bool Html, string Text, string? Url);
 
     /// <summary>只使用已安装的插件，不在线下载或向子进程继承网关密钥、开发环境参数与浏览器授权。</summary>
     private static async Task<T> CallAsync<T>(object data, CancellationToken token)

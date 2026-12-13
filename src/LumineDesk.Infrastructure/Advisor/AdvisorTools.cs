@@ -31,6 +31,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private readonly Dictionary<int, string> _stepText = [];
     /// <summary>本轮已交给模型的正文片段，仅用于验证引文，结束即释放。</summary>
     private readonly Dictionary<int, List<string>> _pages = [];
+    /// <summary>插图编号只在本轮原始来源下有效，模型不能写入下载地址。</summary>
+    private readonly Dictionary<int, GuideFigure[]> _figures = [];
     /// <summary>实际发起的搜索及正文请求次数。</summary>
     private int _webCalls;
     /// <summary>历史、模型输出和网页在输入中作为普通数据。</summary>
@@ -55,10 +57,10 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>只允许读取本轮 FreeResearch 检索到的来源，偏移和长度由模型给出。</summary>
     private static readonly JsonNode Fetch = JsonNode.Parse("""
         {"type":"function","function":{"name":"web_fetch",
-        "description":"Read a page from this turn's FreeResearch results marked fetchable. Use offset to continue reading. Omit maxCharacters for provider default.",
+        "description":"Read text and list images from a fetchable result this turn. Use offset to continue, or request a listed imageId to compare a guide map or illustration with the game.",
         "parameters":{"type":"object","properties":{
           "sourceId":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},
-          "maxCharacters":{"type":"integer","minimum":1}
+          "maxCharacters":{"type":"integer","minimum":1},"imageId":{"type":"integer","minimum":1}
         },"required":["sourceId"],"additionalProperties":false}}}
         """)!;
 
@@ -274,20 +276,41 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                     Log("rejected", new { tool = name, sourceId });
                     return "Use a fetchable sourceId from this turn.";
                 }
+                if (args["imageId"] is { } id)
+                    return await ReadFigureAsync(sourceId, id.GetValue<int>(), images, token).ConfigureAwait(false);
                 var offset = args["offset"]?.GetValue<int>() ?? 0;
                 var length = args["maxCharacters"]?.GetValue<int>();
                 _webCalls++;
                 Log("web_fetch", new { call = _webCalls, sourceId, _sources[sourceId - 1].Url, offset, length });
-                var body = await input.Search!.FetchAsync(settings, _sources[sourceId - 1], offset, length, token)
+                var document = await input.Search!.ReadPageAsync(settings, _sources[sourceId - 1], offset, length, token)
                     .ConfigureAwait(false);
+                var body = document.Body;
+                _figures.TryAdd(sourceId, document.Figures);
+                var figures = _figures[sourceId].Select((figure, i) => new { imageId = i + 1, figure.Caption }).ToArray();
                 if (!_pages.TryGetValue(sourceId, out var fragments)) _pages[sourceId] = fragments = [];
                 fragments.Add(body);
                 var label = _stepText.GetValueOrDefault(sourceId);
                 bool? containsStep = label is null ? null : body.Contains(label, StringComparison.OrdinalIgnoreCase);
-                Log("page_read", new { call = _webCalls, sourceId, offset, characters = body.Length, containsStep });
-                return JsonSerializer.Serialize(new { sourceId, offset, stepText = label, containsStep, body }, Json);
+                Log("page_read", new { call = _webCalls, sourceId, offset, characters = body.Length, containsStep, figures = figures.Length });
+                return JsonSerializer.Serialize(new { sourceId, offset, stepText = label, containsStep, body, figures }, Json);
             default:
                 throw new JsonException("Unknown tool");
         }
+    }
+
+    /// <summary>使用页面给出的读取能力。公开配图单独标注，随后仍附刷新过的游戏画面。</summary>
+    private async Task<string> ReadFigureAsync(int sourceId, int imageId, List<object> images, CancellationToken token)
+    {
+        if (!_figures.TryGetValue(sourceId, out var page) || imageId < 1 || imageId > page.Length)
+            return "Choose an imageId listed by web_fetch for this sourceId.";
+        _webCalls++;
+        var image = await page[imageId - 1].Read(token).ConfigureAwait(false);
+        images.Add(new { type = "text", text = $"Public guide image (sourceId {sourceId}, imageId {imageId}):" });
+        images.Add(new { type = "image_url", image_url = new
+        {
+            url = $"data:{image.MediaType};base64,{Convert.ToBase64String(image.Content)}",
+        } });
+        Log("image_read", new { call = _webCalls, sourceId, imageId, image.MediaType, bytes = image.Content.Length });
+        return JsonSerializer.Serialize(new { sourceId, imageId, attached = true }, Json);
     }
 }

@@ -12,6 +12,11 @@ internal static class PageText
         """<(?<end>/?)(?<name>[A-Za-z0-9:_!-]+)(?:[^"'<>\x00]|"[^"]*"|'[^']*')*>""",
         RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
 
+    /// <summary>按完整属性读取图片地址和说明，忽略其他属性值里看似地址的片段。</summary>
+    private static readonly Regex Attributes = new(
+        """\s+(?<key>[^\s"'<>/=]+)\s*=\s*(?:"(?<v>[^"]*)"|'(?<v>[^']*)'|(?<v>[^\s"'<>]+))""",
+        RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+
     /// <summary>段落与列表等块元素需要保留分隔，行内标签不应切断任务名称。</summary>
     private static readonly HashSet<string> Blocks = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -26,18 +31,18 @@ internal static class PageText
     };
 
     /// <summary>以最终交给模型的文字为坐标，兼容从中间继续读取和超出结尾的请求。</summary>
-    internal static string Read(string text, bool html, int offset, int? length)
+    internal static string Read(string text, bool html, int offset, int? length, Action<string, string>? figure = null)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException("Empty page");
         if (offset < 0 || length is <= 0) throw new ArgumentException("Invalid range");
-        if (html) text = Extract(text);
+        if (html) text = Extract(text, figure);
         if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException("No static text");
         if (offset >= text.Length) return "";
         return text.Substring(offset, Math.Min(text.Length - offset, length ?? int.MaxValue));
     }
 
     /// <summary>先识别原始标签，再解码文字实体，避免误删正文里的转义示例。</summary>
-    private static string Extract(string html)
+    private static string Extract(string html, Action<string, string>? figure)
     {
         var output = new StringBuilder();
         string? hidden = null;
@@ -54,10 +59,25 @@ internal static class PageText
                 continue;
             }
             if (!closing && Hidden.Contains(name) && html[cursor - 2] != '/') hidden = name;
+            if (!closing && figure is not null && name.Equals("img", StringComparison.OrdinalIgnoreCase))
+                ReadFigure(tag.Value, figure);
             if (Blocks.Contains(name)) output.Append('\n');
         }
         if (hidden is null) output.Append(html, cursor, html.Length - cursor);
         var decoded = WebUtility.HtmlDecode(output.ToString());
         return string.Join('\n', decoded.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    /// <summary>兼容延迟加载的地址，保留原网页的图片顺序。</summary>
+    private static void ReadFigure(string tag, Action<string, string> figure)
+    {
+        var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match attr in Attributes.Matches(tag))
+        {
+            var value = attr.Groups["v"].Value.Trim();
+            if (value.Length > 0) attrs.TryAdd(attr.Groups["key"].Value, WebUtility.HtmlDecode(value));
+        }
+        var src = attrs.GetValueOrDefault("data-src") ?? attrs.GetValueOrDefault("data-lazy-src") ?? attrs.GetValueOrDefault("src");
+        if (src is not null) figure(src, attrs.GetValueOrDefault("alt") ?? attrs.GetValueOrDefault("title") ?? "");
     }
 }
