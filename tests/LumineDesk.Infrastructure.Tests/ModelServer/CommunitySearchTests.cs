@@ -431,6 +431,58 @@ public sealed class CommunitySearchTests
         Assert.Null(section.Following);
     }
 
+    /// <summary>同一步的连续计数保留各段配图和文字，到下一步、另一组计数或跳号时停止。</summary>
+    [Theory]
+    [InlineData("4.返回广场")]
+    [InlineData("4.调查沿途的钟（1/4）")]
+    [InlineData("4.调查沿途的钟（4/4）")]
+    [InlineData("4.调查沿途的钟（5/5）")]
+    [InlineData("4.调查沿途的钟并返回（4/4）")]
+    public void RetainCountedPartsOfTheSameStep(string next)
+    {
+        var rich = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "序章\n" }, new { insert = new { image = "intro" } },
+            new { insert = "1.调查沿途的钟（2/4）\n西门\n" }, new { insert = new { image = "gate" } },
+            new { insert = "\n2.调查沿途的钟 (3/4)\n书房\n" }, new { insert = new { image = "desk" } },
+            new { insert = "\n3.调查沿途的钟（4／4）\n南楼\n" }, new { insert = new { image = "tower" } },
+            new { insert = $"\n{next}\n无关内容\n" }, new { insert = new { image = "other" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "88", subject = "钟楼", structured_content = rich } });
+        var article = ForumArticle.Parse(hit, "调查沿途的钟", (_, caption) =>
+            new GuideFigure(caption, _ => throw new InvalidOperationException()))!;
+        Assert.Contains("西门", article.Source.Snippet);
+        Assert.Contains("书房", article.Source.Snippet);
+        Assert.Contains("南楼", article.Source.Snippet);
+        Assert.Contains("（4／4）", article.Source.Snippet);
+        Assert.DoesNotContain("无关内容", article.Source.Snippet);
+        Assert.Equal([2, 3, 4], article.SectionFigures!.Keys);
+    }
+
+    /// <summary>进度不可信或未形成连续同级标题时，不能把下一步的配图并入本步。</summary>
+    [Theory]
+    [InlineData("3.查看装置（2/3）")]
+    [InlineData("2.查看装置（2/4）")]
+    [InlineData("2.查看装置（4/3）")]
+    [InlineData("2.查看装置（2）")]
+    [InlineData("2.查看装置")]
+    [InlineData("2.查看装置的状态（2/3）")]
+    public void SkipUnrelatedOrInvalidCounter(string next)
+    {
+        var rich = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "导语\n1.查看装置（1/3）\n" }, new { insert = new { image = "first" } },
+            new { insert = $"\n{next}\n另一处\n" }, new { insert = new { image = "other" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "91", subject = "装置", structured_content = rich } });
+        var article = ForumArticle.Parse(hit, "查看装置", (_, caption) =>
+            new GuideFigure(caption, _ => throw new InvalidOperationException()))!;
+        Assert.DoesNotContain("另一处", article.Source.Snippet);
+        Assert.Equal(1, Assert.Single(article.SectionFigures!).Key);
+    }
+
     /// <summary>连续的同级标题之间保留所有图组。跳号、章节变化和普通正文不能证明整个后文仍属本步。</summary>
     [Theory]
     [InlineData("7.", "8.", true)]

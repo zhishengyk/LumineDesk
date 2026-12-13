@@ -205,7 +205,28 @@ internal static class ForumArticle
         return null;
     }
 
-    /// <summary>返回命中小节及其编号边界。全文和配图仍可按需读取。</summary>
+    /// <summary>同级标题或空行作为预览边界。从给定位置开始查找，重复小节不复制后方全文。</summary>
+    private static readonly Regex Boundary = new(@"\n[ \t]*(?:[·•]?\d+[、.．]|[·•]\d+(?=\p{L})|[（(][一二三四五六七八九十]+[）)]|\r?\n)",
+        RegexOptions.None, TimeSpan.FromSeconds(1));
+
+    /// <summary>只接受标题正文恰好为步骤原文、末尾带进度的情形，避免合并另一条含同一关键词的步骤。</summary>
+    private static (int Done, int Total)? ProgressHeading(string text, int start, string label)
+    {
+        var end = text.IndexOf('\n', start);
+        var line = text.AsSpan(start, (end < 0 ? text.Length : end) - start).Trim();
+        var heading = Heading(line);
+        if (!heading.Success) return null;
+        var body = line[heading.Length..].TrimStart();
+        if (!body.StartsWith(label, StringComparison.OrdinalIgnoreCase)) return null;
+        var suffix = body[label.Length..].Trim();
+        if (suffix.Length < 5 || (suffix[0], suffix[^1]) is not (('(', ')') or ('（', '）'))) return null;
+        var split = suffix.IndexOfAny('/', '／');
+        if (split < 2 || !int.TryParse(suffix[1..split], out var done) ||
+            !int.TryParse(suffix[(split + 1)..^1], out var total) || done < 0 || total <= 0 || done > total) return null;
+        return (done, total);
+    }
+
+    /// <summary>保留同一步连续递增的小节及原始进度文字，后续不同步骤仍按同级边界隔开。</summary>
     private static string? Section(string text, string label, out bool numbered)
     {
         numbered = false;
@@ -213,13 +234,20 @@ internal static class ForumArticle
         var hit = text.IndexOf(label, StringComparison.OrdinalIgnoreCase);
         if (hit < 0) return null;
         var start = text.LastIndexOf('\n', hit) + 1;
-        var next = Regex.Match(text[(hit + label.Length)..], @"\n[ \t]*(?:[·•]?\d+[、.．]|[·•]\d+(?=\p{L})|[（(][一二三四五六七八九十]+[）)]|\r?\n)",
-            RegexOptions.None, TimeSpan.FromSeconds(1));
-        var end = next.Success ? hit + label.Length + next.Index : text.Length;
-        if (next.Success && NextPeer(text, start, end) is { } peer)
+        var current = start;
+        var end = text.Length;
+        while (true)
         {
+            var next = Boundary.Match(text, hit + label.Length);
+            end = next.Success ? next.Index : text.Length;
+            if (!next.Success || NextPeer(text, current, end) is not { } peer) break;
             numbered = true;
             end = peer;
+            if (ProgressHeading(text, current, label) is not { } previous ||
+                ProgressHeading(text, peer, label) is not { } following ||
+                following.Total != previous.Total || following.Done <= previous.Done) break;
+            current = peer;
+            hit = text.IndexOf(label, current, StringComparison.OrdinalIgnoreCase);
         }
         return text[start..end].Trim();
     }
