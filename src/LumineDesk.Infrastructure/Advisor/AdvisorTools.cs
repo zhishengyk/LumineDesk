@@ -201,6 +201,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         "parameters":{"type":"object","properties":{
           "message":{"type":"string","minLength":1,"description":"Brief next action for the current scene and its visible result."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
+          "stepMemory":{"type":"string","description":"Replace your short record of verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
           "goalChange":{"type":"string","description":"Visible change toward the goal for progress or completion."},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
             "properties":{"task":{"type":"string","description":"Verbatim task tracker or journal text. Put inferences in plan. Empty to clear on completion."},
@@ -295,6 +296,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             comparisonFrame = input.History?.Comparison?.Earlier.Id, comparisonSeconds = input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
+            hasStepMemory = input.StepMemory is not null, input.StepDeliveries,
             previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
@@ -303,7 +305,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private sealed record Report(string? Message, string? State, string? Objective, string? Evidence,
         string? Plan, string? Expected, string? Outcome, bool? Replan, HistoryRead[]? NextRead,
         double? NextObservationSeconds, TaskUpdate? TaskUpdate, int[]? SourceIds, Excerpt[]? SourceEvidence,
-        string? GoalChange, double? ReviewHoldSeconds);
+        string? GoalChange, double? ReviewHoldSeconds, string? StepMemory);
 
     /// <summary>模型给出的单个来源编号和原文，必须与本轮已返回的数据核对。</summary>
     private sealed record Excerpt(int SourceId, string? Quote);
@@ -346,7 +348,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             value.Replan ?? true, _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
-            Lookup: _lookup);
+            Lookup: _lookup, StepMemory: value.StepMemory);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>

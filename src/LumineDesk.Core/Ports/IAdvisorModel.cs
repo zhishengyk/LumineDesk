@@ -21,7 +21,7 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null,
     ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null,
     TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
-    GuideLookup? LastStepSearch = null);
+    GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0);
 
 /// <summary>助手本步最近发出的公开查询。可选的本地编号只关联助手明确检索的步骤原文。</summary>
 public sealed record GuideLookup(string Query, string? StepText, int? Returned, int? TitleOrSnippetMatches,
@@ -47,7 +47,7 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null,
     TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null,
     GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
-    GuideLookup? Lookup = null);
+    GuideLookup? Lookup = null, string? StepMemory = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,

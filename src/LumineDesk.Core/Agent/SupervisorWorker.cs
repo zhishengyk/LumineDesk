@@ -48,6 +48,12 @@ internal sealed class SupervisorWorker
     /// <summary>本步真实的检索收据，只在该工作者内提供。</summary>
     private GuideLookup? _lastStepSearch;
 
+    /// <summary>模型为当前步骤留下的现场记录。仅在观察线程读写，不作为建议或持久化历史。</summary>
+    private string? _stepMemory;
+
+    /// <summary>当前步骤开始前的回执总数。等待及未交接的建议不计入。</summary>
+    private int _deliveredBeforeStep;
+
     /// <summary>只从同一任务的本地记忆恢复会话编号，检索词和模型不能指定其他会话。</summary>
     private readonly HashSet<Guid> _guideRuns = [];
 
@@ -263,12 +269,22 @@ internal sealed class SupervisorWorker
             history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference, _guideRuns,
             history.FindLast(n => n.Run == History.Run && n.State == "attempt" && n.Outcome == "failed"),
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
-            _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch);
+            _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
+            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence);
         _prefetch = result.NextRead;
+        // 在交接本轮新建议之前划分步骤。重复报出原文不会抹掉已核实的信息。
+        if (trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite)
+        {
+            _stepMemory = null;
+            _deliveredBeforeStep = Volatile.Read(ref _delivered);
+        }
+        if (result.StepMemory is { } memory)
+            _stepMemory = string.IsNullOrWhiteSpace(memory) ? null : memory.Trim();
+        if (trackedTask.Length == 0 || result.State == "complete") _stepMemory = null;
         _lastStepSearch = result.Lookup ?? (trackedTask == input.TrackedTask ? _lastStepSearch : null);
         _guideReference = result.State == "complete" || result.TaskUpdate is { Task: var task } && string.IsNullOrWhiteSpace(task)
             ? null : result.GuideReference;

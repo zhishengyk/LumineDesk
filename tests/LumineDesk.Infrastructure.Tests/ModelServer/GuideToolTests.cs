@@ -259,6 +259,28 @@ public sealed class GuideToolTests
         finally { folder.Delete(true); }
     }
 
+    /// <summary>工作记录仅返回给助手。普通观察、工具提交及回执计数都不向游戏模型追加记录正文。</summary>
+    [Fact]
+    public async Task AssistantMemoryStaysOutOfTheGameHint()
+    {
+        const string chat = "/v1/chat/completions";
+        var handler = new StubHandler();
+        handler.Json(chat, Call("send_to_lumine", new { message = "Walk", stepMemory = "East blocked" }));
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "goal", [1], TrackedTask: "Gate", StepMemory: "West blocked", StepDeliveries: 6);
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        var data = JsonNode.Parse(request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal("West blocked", data["stepMemory"]!.GetValue<string>());
+        Assert.Equal(6, data["stepDeliveries"]!.GetValue<int>());
+        Assert.Contains("\"stepMemory\"", request["tools"]!.ToJsonString());
+        Assert.Equal("East blocked", result.StepMemory);
+        Assert.Equal("Walk", result.Hint);
+        var note = new AdvisorTools(_settings, input).Finish(new() { ["stepMemory"] = "Check north" });
+        Assert.Equal("Check north", note.StepMemory);
+        Assert.Empty(note.Hint);
+    }
+
     /// <summary>计划和发送分开记录。只有上轮未交接时才提示，绝不自动产生消息。</summary>
     [Fact]
     public void BlockedPlanFeedbackFollowsDeliveryReceipt()

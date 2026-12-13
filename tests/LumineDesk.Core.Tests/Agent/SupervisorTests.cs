@@ -96,6 +96,7 @@ public sealed class SupervisorTests
             Assert.Null(worker.Offer([3], [255], 3));
             await WaitUntil(() => Volatile.Read(ref fake.Calls) == 2);
             Assert.Equal(3, fake.LastInput!.FrameId);
+            Assert.Equal(0, fake.LastInput.StepDeliveries);
             Assert.Null(fake.LastInput.LastDelivery);
             Assert.Equal("undelivered", fake.LastInput.PreviousObservation!.State);
             Assert.Equal("old", fake.LastInput.PreviousObservation.TurnId);
@@ -134,6 +135,46 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>同一步可改写和清空记录，切换任务及前置时不携带旧内容。记事本不会单独发出建议。</summary>
+    [Fact]
+    public async Task StepMemoryOnlyFollowsTheCurrentStep()
+    {
+        var fake = new Replay();
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            (string Task, string? Requirement, string? Write, string? Previous)[] turns =
+            [
+                ("Gate", null, "Left blocked", null),
+                ("Gate", null, null, "Left blocked"),
+                ("Gate", null, " Both blocked ", "Left blocked"),
+                ("Gate", null, "", "Both blocked"),
+                ("Gate", null, "Need key", null),
+                ("Gate", "Find key", null, "Need key"),
+                ("Gate", null, "Vault", null),
+                ("Gate", "", "Key found", "Vault"),
+                ("Camp", null, null, "Key found"),
+                ("Camp", null, null, null),
+            ];
+            var i = 0;
+            foreach (var (task, requirement, write, previous) in turns)
+            {
+                fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0,
+                    TaskUpdate = new(task, "Journal", requirement), StepMemory = write };
+                await WaitUntil(() => worker.NeedsFrame);
+                Assert.Null(worker.Offer([1], [1], ++i));
+                await WaitUntil(() => Volatile.Read(ref fake.Saves) == i);
+                Assert.Equal(previous, fake.LastInput!.StepMemory);
+                Assert.Equal(0, fake.LastInput.StepDeliveries);
+            }
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>以请求帧登记尝试，零间隔复查也须等回执。后续助手能区分最近失败和原任务出处。</summary>
     [Fact]
     public async Task AttemptStartsAtDeliveryAndNextObservationSeesTheFailure()
@@ -156,6 +197,7 @@ public sealed class SupervisorTests
             await WaitUntil(() => Volatile.Read(ref fake.Saves) >= 4);
             var input = fake.LastInput!;
             Assert.Equal(1145, input.LastDelivery!.FrameId);
+            Assert.Equal(1, input.StepDeliveries);
             Assert.Equal(2, input.LastDelivery.At);
             Assert.Equal(1137, input.TrackedTaskFrameId);
             Assert.Null(input.LastFailedAttempt);
