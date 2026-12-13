@@ -83,6 +83,13 @@ public sealed partial class SupervisorViewModel : ObservableObject
         set { if (value != Model) { Current.Model = value; Changed(nameof(Model), true); } }
     }
 
+    /// <summary>由用户的助手服务解释推理强度，提交后沿用当前助手开关。</summary>
+    public string ReasoningEffort
+    {
+        get => Current.ReasoningEffort ?? "";
+        set { if (value != ReasoningEffort) { Current.ReasoningEffort = value; Changed(nameof(ReasoningEffort)); } }
+    }
+
     /// <summary>与实时模型共用网络时，可单独调节助手上传速率。负值按不限速处理。</summary>
     public int UploadKibPerSecond
     {

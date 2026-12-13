@@ -122,6 +122,13 @@
                                     Text="{Binding Model, UpdateSourceTrigger=PropertyChanged}" />
                         <DockPanel Margin="0,0,0,8">
                             <ui:TextBox DockPanel.Dock="Right" Width="96" Margin="10,0,0,0"
+                                        AutomationProperties.Name="{l:Tr supervisor.reasoningEffort}"
+                                        Text="{Binding ReasoningEffort, UpdateSourceTrigger=LostFocus}" />
+                            <TextBlock Style="{StaticResource RowTitle}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       Text="{l:Tr supervisor.reasoningEffort}" />
+                        </DockPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <ui:TextBox DockPanel.Dock="Right" Width="96" Margin="10,0,0,0"
                                         AutomationProperties.Name="{l:Tr supervisor.uploadRate}"
                                         Text="{Binding UploadKibPerSecond, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
                             <TextBlock Style="{StaticResource RowTitle}" TextWrapping="Wrap" VerticalAlignment="Center"

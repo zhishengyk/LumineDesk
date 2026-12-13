@@ -129,6 +129,8 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         {
             ["model"] = settings.Model.Trim(), ["stream"] = false, ["messages"] = messages,
         };
+        if (!string.IsNullOrWhiteSpace(settings.ReasoningEffort))
+            payload["reasoning_effort"] = settings.ReasoningEffort.Trim();
         if (tools.Length > 0) payload["tools"] = tools;
         var raw = await http.ModelAsync(settings, "chat/completions", payload, token,
             bytes => observation?.Log("model_request", new { bytes, settings.UploadKibPerSecond })).ConfigureAwait(false);

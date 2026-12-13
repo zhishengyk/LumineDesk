@@ -15,6 +15,9 @@ public sealed class SupervisorSettings
     /// <summary>视觉模型名。</summary>
     public string Model { get; set; } = "";
 
+    /// <summary>助手聊天接口的 reasoning_effort 参数。留空时不发送，沿用服务默认值。</summary>
+    public string ReasoningEffort { get; set; } = "";
+
     /// <summary>每个助手 API 请求的上传速率，单位 KiB/s。零表示不限速，不影响实时模型。</summary>
     public int UploadKibPerSecond { get; set; }
 

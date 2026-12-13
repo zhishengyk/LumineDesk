@@ -460,6 +460,35 @@ public sealed class AdvisorApiTests
         Assert.Contains("data:image/jpeg;base64,AQID", Encoding.UTF8.GetString(request.Body));
     }
 
+    /// <summary>不替服务选择强度。连接测试和工具往返全程保留同一份配置快照。</summary>
+    [Theory]
+    [InlineData("", null)]
+    [InlineData("   ", null)]
+    [InlineData(" low ", "low")]
+    [InlineData("none", "none")]
+    public async Task OptionalReasoningEffortAppliesToProbeAndToolFollowup(string value, string? expected)
+    {
+        const string path = "/v1/chat/completions";
+        var handler = new StubHandler()
+            .Json(path, """{"choices":[{"message":{"content":"{\"left\":\"red\",\"right\":\"blue\"}"}}]}""");
+        using var http = new AdvisorHttp(handler);
+        var model = new AdvisorModel(http);
+        _options.ReasoningEffort = value;
+        var copy = _options.Copy();
+        _options.ReasoningEffort = "other";
+        Assert.True(await model.ProbeAsync(copy, default));
+        handler.Json(path, """{"choices":[{"message":{"tool_calls":[{"id":"x","function":{"name":"read_history","arguments":"{\"kind\":\"actions\",\"count\":1}"}}]}}]}""",
+            configure: _ => handler.Json(path, """{"choices":[{"message":{"content":"{}"}}]}"""));
+        await model.AssessAsync(copy, new("game", "goal", [1], new History()), default);
+        Assert.Equal(3, handler.Requests.Count);
+        foreach (var request in handler.Requests)
+        {
+            var payload = JsonNode.Parse(request.Body)!.AsObject();
+            Assert.Equal(expected is not null, payload.ContainsKey("reasoning_effort"));
+            Assert.Equal(expected, payload["reasoning_effort"]?.GetValue<string>());
+        }
+    }
+
     /// <summary>同局真实输入与上次交接对齐，不能把之前或其他局的动作当作执行证据。</summary>
     [Theory]
     [InlineData("run")]
