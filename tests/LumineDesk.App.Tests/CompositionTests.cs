@@ -407,12 +407,15 @@ public class CompositionTests
         Assert.Empty(assistant.ApiKey);
         assistant.Enabled = true;
         assistant.SearchEnabled = true;
-        Assert.Equal(["Auto", "FreeResearch", "Custom"], Enum.GetNames<SearchProvider>());
+        Assert.Equal(["Auto", "FreeResearch", "Custom", "Library"], Enum.GetNames<SearchProvider>());
         Assert.Equal((int)SearchProvider.Auto, assistant.Provider);
         assistant.Provider = (int)SearchProvider.FreeResearch;
         Assert.False(assistant.UseCustomSearch);
         assistant.Provider = (int)SearchProvider.Custom;
         Assert.True(assistant.UseCustomSearch);
+        assistant.Provider = (int)SearchProvider.Library;
+        Assert.False(assistant.UseCustomSearch);
+        Assert.Equal(SearchProvider.Library, current.Supervisor.Provider);
         Assert.True(current.Supervisor.Enabled);
         assistant.Enabled = false;
         assistant.SearchEnabled = false;

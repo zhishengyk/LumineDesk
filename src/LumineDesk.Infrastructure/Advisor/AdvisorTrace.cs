@@ -83,7 +83,16 @@ public sealed class AdvisorTrace(string directory)
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         token.ThrowIfCancellationRequested();
-        var ranked = matches.Values.OrderByDescending(m => m.Score).Select(m => m.Source);
+        // 标题中的特有词比大量页面共有的游戏名更有区分力，仍保留所有命中。
+        var weights = terms.Select(term => (term, frequency: matches.Values.Count(m =>
+            m.Source.Title.Contains(term, StringComparison.OrdinalIgnoreCase))))
+            .Where(t => t.frequency > 0)
+            .Select(t => (t.term, weight: t.term.Length * Math.Log((matches.Count + 1d) / t.frequency))).ToArray();
+        var ranked = matches.Values.OrderByDescending(m => !string.IsNullOrWhiteSpace(step) &&
+                (m.Source.Title + "\n" + m.Source.Snippet).Contains(step, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(m => m.Score + weights.Where(t =>
+                m.Source.Title.Contains(t.term, StringComparison.OrdinalIgnoreCase)).Sum(t => t.weight))
+            .Select(m => m.Source);
         return (request.Count is { } count ? ranked.Take(count) : ranked).ToArray();
     }
 

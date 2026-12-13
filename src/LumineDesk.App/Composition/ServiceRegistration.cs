@@ -45,6 +45,7 @@ public static class ServiceRegistration
         services.AddSingleton<IModelServerFactory, ModelServerFactory>();
         services.AddSingleton<AdvisorHttp>();
         services.AddSingleton(new AdvisorTrace(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Tools")));
+        services.AddSingleton(new GuideLibrary(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Guides")));
         services.AddSingleton<IAdvisorModel, AdvisorModel>();
         services.AddSingleton<IGuideSearch, GuideSearch>();
         services.AddSingleton<ITaskMemory>(new TaskMemory(System.IO.Path.Combine(paths.UserDirectory, "Supervisor")));

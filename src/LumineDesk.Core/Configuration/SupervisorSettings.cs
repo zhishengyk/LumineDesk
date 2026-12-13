@@ -15,7 +15,7 @@ public sealed class SupervisorSettings
     /// <summary>视觉模型名。</summary>
     public string Model { get; set; } = "";
 
-    /// <summary>允许发送公开的任务检索词。</summary>
+    /// <summary>允许按指定来源检索攻略。</summary>
     public bool SearchEnabled { get; set; }
 
     /// <summary>允许模型明确请求一段无输入时间，默认关闭。</summary>
@@ -40,7 +40,7 @@ public sealed class SupervisorSettings
         && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
 }
 
-/// <summary>与界面顺序一致，单独的总开关控制是否联网。</summary>
+/// <summary>与界面顺序一致，单独的总开关控制是否检索。</summary>
 public enum SearchProvider
 {
     /// <summary>模型原生搜索不可用时交给 FreeResearch。</summary>
@@ -49,4 +49,6 @@ public enum SearchProvider
     FreeResearch,
     /// <summary>只使用用户提供的 JSON 搜索服务。</summary>
     Custom,
+    /// <summary>仅从本机当前游戏的资料库检索。</summary>
+    Library,
 }

@@ -20,7 +20,7 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
     /// <inheritdoc />
     public async Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest request, CancellationToken token)
     {
-        if (!options.Enabled || !options.SearchEnabled) return [];
+        if (!options.Enabled || !options.SearchEnabled || options.Provider == SearchProvider.Library) return [];
         token.ThrowIfCancellationRequested();
         if (!IsPublicQuery(request)) throw new ArgumentException("Invalid or private query");
 

@@ -143,6 +143,7 @@
                                     <ComboBoxItem Content="{l:Tr supervisor.auto}" />
                                     <ComboBoxItem Content="FreeResearch" />
                                     <ComboBoxItem Content="{l:Tr supervisor.custom}" />
+                                    <ComboBoxItem Content="{l:Tr supervisor.library}" />
                                 </ComboBox>
                                 <ui:TextBox Margin="0,0,0,6" PlaceholderText="https://example.com/search"
                                             Visibility="{Binding UseCustomSearch, Converter={StaticResource BoolToVisibility}}"

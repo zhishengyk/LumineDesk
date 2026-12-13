@@ -20,9 +20,10 @@ LumineDesk 是 Lumine2 的 Windows 桌面客户端，可以让 AI 协助推进�
 
 - 助手默认关闭。启用后，所选模型会收到当前游戏截图、任务和历史目录。模型通过 `read_history` 自行选择读取范围，也可用 `nextRead` 指定下次预读。客户端不会替模型判断循环次数。模型可按编号提取或使用 `nextBefore` 继续翻页。面板显示历史读取、联网调用次数和本轮搜索来源。多轮调用会增加流量和费用。
 - 动作和决策可回查本次启用期间的记录，按编号对应 Lumine2 的决策文字、执行状态与按键、鼠标相对位移和滚轮切片。历史图保存在内存中，缓存随可用内存变化，较早的画面可能被清理，查询时会报告缺失编号。画面及记录可能含玩家信息。助手不会读取用户在其他窗口里的键鼠输入。停用、换模型或结束运行会释放本次查询缓存。
-- 观察和尝试记录按游戏、目标、服务地址和模型保存在 `User/Supervisor`，兼容旧版摘要。日志随使用增长，关闭助手后可删除该目录清空记忆。密钥由 Windows DPAPI 保护。
-- 「联网搜索攻略」默认关闭。开启后，模型可以主动调用 `web_search`，决定搜索词、数量和是否继续检索。本轮返回的结果可供模型处理。只有模型显式调用 `send_to_lumine` 时才提交它写的消息。模型还能调用 `current_frame` 刷新游戏画面，通过 `nextObservationSeconds` 选择下一次观察间隔。
-- 搜索模式只有三项。**Auto** 先请求模型网关的 [Responses web_search](https://developers.openai.com/api/docs/guides/tools-web-search)，请求失败、没有已完成的检索或没有可用引用时转入 **FreeResearch**。选择 **FreeResearch** 直接调用 DeepSeek Harness 的 [dsh-free-search](https://github.com/DDDMUC/dsh-free-search)。选择**自定义搜索**仅请求填写的 JSON 接口。
+- 观察和尝试记录按游戏、目标、服务地址和模型保存在 `User/Supervisor`。清空记忆前请先关闭助手，保留其中的 `Guides` 子目录。密钥由 Windows DPAPI 保护。
+- 「检索攻略」默认关闭。开启后模型自行决定检索词、数量和后续操作。只有显式调用 `send_to_lumine` 时才提交模型写的消息。模型还可调用 `current_frame` 刷新游戏画面，通过 `nextObservationSeconds` 选择下一次观察间隔。
+- **本地攻略库**只提供 `guide_search` 和 `guide_read` 两种攻略工具。按[格式说明](docs/design/guide-library.md)准备当前游戏的资料。检索不会联网或回退，所选内容会发给助手模型。
+- 联网模式使用 `web_search`。**Auto** 先请求模型网关的 [Responses web_search](https://developers.openai.com/api/docs/guides/tools-web-search)，请求失败、没有已完成的检索或没有可用引用时转入 **FreeResearch**。选择 **FreeResearch** 直接调用 DeepSeek Harness 的 [dsh-free-search](https://github.com/DDDMUC/dsh-free-search)。选择**自定义搜索**仅请求填写的 JSON 接口。
 - FreeResearch 需要本机安装 Node.js（测试使用 Windows 标准位置的 Node 24）和 dsh-free-search（测试版本 0.9.99）。默认从 `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-free-search` 加载插件，可用 `DSH_FREE_SEARCH_DIR` 指定可信插件目录。按需使用插件的 research、multi_search 和 web_fetch。网页读取只接受本轮由该插件返回的来源编号。插件可使用本机代理，可能缓存网页。仅使用可信安装，客户端不会自动安装插件。
 - Auto 和 FreeResearch 支持用 `list_search_engines` 查看引擎名和配置条件。助手可用 `web_search.engines` 指定一个或多个引擎，该次查询只走指定来源。自动回退使用免密钥引擎。需要凭据或额外安装的来源，可在启动客户端前单独设置相应环境变量，例如 `LUMINEDESK_SEARCH_BRAVE_API_KEY` 或 `LUMINEDESK_SEARCH_MCP_DEGOOG_INSTANCES`。配置后助手可主动选用该服务，可能产生费用。客户端不会向插件转发模型网关密钥。
 - `savedOnly` 可复用相同目标的本地工具日志中的公开结果，自动搜索失败时也可回退到这些资料。历史结果会标为 `FreeResearchCache`，打开原网页或图片仍需联网。

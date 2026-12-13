@@ -6,7 +6,8 @@ using LumineDesk.Core.Ports;
 namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>一次观察持有一套授权接口，搜索结果编号只在该轮内有效。</summary>
-internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null)
+internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null,
+    GuideLibrary? library = null)
 {
     /// <summary>从查询贯穿到推理回执的单轮编号。</summary>
     private readonly string _turn = Guid.NewGuid().ToString("N");
@@ -18,7 +19,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private GuideLookup? _lookup;
     /// <summary>用本步真实工具记录提示检索状态，不替模型选择查询或触发操作。</summary>
     internal string Review => "对照前后画面、固定地标和距离区分转镜头、接近和到达。画面重叠不代表到达。可查 task_changes。" +
-        (!CanSearch ? "" : (_lookup ?? input.LastStepSearch) switch
+        (!CanSearch ? "" : IsLibrary ? LibraryReview : (_lookup ?? input.LastStepSearch) switch
         {
             null => "本步暂无检索记录。新步骤或重回原处时优先用 web_search 核实攻略。",
             { Returned: null } => "上次检索未拿到结果。",
@@ -76,6 +77,22 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private GuideReference? _reference;
     /// <summary>实际发起的搜索及正文请求次数。</summary>
     private int _webCalls;
+    /// <summary>资料库文本读取不触发联网后的强制刷新。</summary>
+    private int _localCalls;
+    /// <summary>图片只在助手明确选择时读取，随后附上最新实况。</summary>
+    private int _localPictures;
+    /// <summary>仅本地模式读取，在一轮内固定可选编号与正文。</summary>
+    private GuideLibrary.Catalog? _catalog;
+    /// <summary>应用未配置资料目录时明确报告无库。</summary>
+    private GuideLibrary.Catalog Catalog => _catalog ??= library?.Open(input.Game) ?? new("missing", []);
+    /// <summary>告知本步检索状态，不在未命中时切换来源。</summary>
+    private string LibraryReview => Catalog.Status != "ready" ? "本地攻略库不可用。" :
+        (_lookup ?? input.LastStepSearch) switch
+        {
+            null => "本步暂无检索记录，可用 guide_search。",
+            { Returned: 0 } => "未命中本地攻略。",
+            _ => "",
+        };
     /// <summary>历史、模型输出和网页在输入中作为普通数据。</summary>
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -181,15 +198,36 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         },"required":["message"],"additionalProperties":false}}}
         """)!;
 
-    /// <summary>联网提示、服务信息和工具声明共用同一可用条件。</summary>
-    public bool CanSearch => settings.Enabled && settings.SearchEnabled && input.Search is not null;
+    /// <summary>仅按已选游戏检索，空查询可以发现条目编号。</summary>
+    private static readonly JsonNode LocalSearch = JsonNode.Parse("""
+        {"type":"function","function":{"name":"guide_search",
+        "description":"Search local guides for this game by current step or keywords. Empty arguments list the catalog. Omit count for all matches. Check exactStep against the current task.",
+        "parameters":{"type":"object","properties":{"query":{"type":"string"},"stepText":{"type":"string","description":"Exact step shown in the game, without distance."},"count":{"type":"integer","minimum":1}},"additionalProperties":false}}}
+        """)!;
+
+    /// <summary>只接受资料库中的固定条目及配图编号。</summary>
+    private static readonly JsonNode LocalRead = JsonNode.Parse("""
+        {"type":"function","function":{"name":"guide_read",
+        "description":"Read a local entry by stable id. Add a listed imageId to compare that illustration to gameplay.",
+        "parameters":{"type":"object","properties":{"id":{"type":"string"},"imageId":{"type":"integer","minimum":1}},"required":["id"],"additionalProperties":false}}}
+        """)!;
+
+    /// <summary>本地检索无需配置网络搜索客户端。</summary>
+    internal bool IsLibrary => settings.Enabled && settings.SearchEnabled && settings.Provider == SearchProvider.Library;
+    /// <summary>提示、服务信息和工具声明共用同一可用条件。</summary>
+    public bool CanSearch => IsLibrary || settings.Enabled && settings.SearchEnabled && input.Search is not null;
 
     /// <summary>选项关闭时不提供联网工具，调用分发也复用此白名单。</summary>
     public IEnumerable<JsonNode> Schemas()
     {
         if (_history is not null) yield return HistoryTools.Schema;
         if (input.Refresh is not null) yield return Refresh;
-        if (CanSearch)
+        if (IsLibrary)
+        {
+            yield return LocalSearch;
+            yield return LocalRead;
+        }
+        else if (CanSearch)
         {
             yield return SearchOptions();
             if (settings.Provider != SearchProvider.Custom)
@@ -214,7 +252,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>可选的公开配图先于实时画面放置，旧来源编号不跨轮。</summary>
     public void Prefetch(List<object> content)
     {
-        if (CanSearch && settings.Provider != SearchProvider.Custom && input.GuideReference is { } saved)
+        if (CanSearch && !IsLibrary && settings.Provider != SearchProvider.Custom && input.GuideReference is { } saved)
         {
             _reference = saved;
             content.Add(new { type = "text", text = $"Saved web reference (not live): {saved.Title} / {saved.Caption}" });
@@ -226,7 +264,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
             earlierFrame = input.ClosestEarlierView?.FrameId, referenceRevision = Fingerprint(input.SessionReference),
             comparisonFrame = input.History?.Comparison?.Earlier.Id, comparisonSeconds = input.History?.Comparison?.ElapsedSeconds,
-            lastStepSearch = CanSearch ? input.LastStepSearch : null,
+            lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
@@ -276,7 +314,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             goalChange, reviewHoldSeconds });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
-            value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds,
+            value.Replan ?? true, _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
             Lookup: _lookup);
     }
@@ -292,7 +330,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         Log("wait_requested", new { seconds, nextObservationSeconds = next });
         return new("waiting", input.TrackedTask, "", reason, "", "", "unknown",
             ReadCount: _priorReads + (_history?.Reads ?? 0), Replan: false, Sources: _sources.ToArray(),
-            SearchCount: _webCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds, GuideReference: _reference,
+            SearchCount: _webCalls + _localCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds, GuideReference: _reference,
             Lookup: _lookup);
     }
 
@@ -311,7 +349,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         }).ToArray();
         messages.Add(new { role = "assistant", content = "", tool_calls = requests });
         var images = new List<object>();
-        var reviewedCalls = _webCalls;
+        var reviewedCalls = _webCalls + _localPictures;
         foreach (var call in requests)
         {
             token.ThrowIfCancellationRequested();
@@ -332,7 +370,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 else
                 {
                     content = await InvokeAsync(call.function.name, args, images, token).ConfigureAwait(false);
-                    if (call.function.name == "current_frame") reviewedCalls = _webCalls;
+                    if (call.function.name == "current_frame") reviewedCalls = _webCalls + _localPictures;
                 }
             }
             catch (PlaceholderPageException) when (!token.IsCancellationRequested)
@@ -350,7 +388,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             messages.Add(new { role = "tool", tool_call_id = call.id, content });
         }
 
-        if (reviewedCalls != _webCalls && input.Refresh is not null)
+        if (reviewedCalls != _webCalls + _localPictures && input.Refresh is not null)
             await RefreshAsync(images, token).ConfigureAwait(false);
         if (images.Count > 0) messages.Add(new { role = "user", content = images });
         return null;
@@ -401,11 +439,55 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         return trace!.FindSaved(input.GuideRuns!, request, step, token);
     }
 
-    /// <summary>只将公开检索参数或已存结果传给外部服务，所有工具结果回到当前对话。</summary>
+    /// <summary>返回可核验的本机条目。目录只列标题，图片内容不写入跟踪日志。</summary>
+    private string ReadLibrary(string name, JsonObject args, List<object> images)
+    {
+        var search = name == "guide_search";
+        var id = search ? null : args["id"]?.GetValue<string>() ?? throw new ArgumentException("Missing id");
+        var query = args["query"]?.GetValue<string>().Trim() ?? "";
+        var step = args["stepText"]?.GetValue<string>().Trim();
+        var imageId = search ? null : args["imageId"]?.GetValue<int>();
+        var index = search && query.Length == 0 && string.IsNullOrEmpty(step);
+        var entries = search ? Catalog.Find(query, step, args["count"]?.GetValue<int>()) :
+            Catalog.Entries.Where(e => e.Id == id).ToArray();
+        if (imageId is { } number && entries.Length == 1)
+        {
+            var entry = entries[0];
+            if (entry.Images is null || number < 1 || number > entry.Images.Length)
+                throw new ArgumentException("Invalid imageId");
+            var illustration = entry.Images[number - 1];
+            images.Add(new { type = "text", text = $"Local guide image (not live): {entry.Title} / {illustration.Caption}" });
+            images.Add(PublicImage(illustration.Image));
+            _localPictures++;
+        }
+        var exact = 0;
+        var results = entries.Select(e =>
+        {
+            var exactStep = !string.IsNullOrEmpty(step) && e.Steps.Prepend(e.Title).Contains(step, StringComparer.OrdinalIgnoreCase);
+            if (exactStep) exact++;
+            if (!index) _sources.Add(new(e.Title, e.Source, e.Text, "Library"));
+            return new
+            {
+                e.Id, e.Title, exactStep, sourceId = index ? (int?)null : _sources.Count,
+                source = index ? null : e.Source, text = index ? null : e.Text,
+                images = index ? null : e.Images?.Select((figure, i) => new { imageId = i + 1, figure.Caption }),
+            };
+        }).ToArray();
+        _localCalls++;
+        if (search && !index) _lookup = new(query, step, entries.Length, exact, true);
+        var status = Catalog.Status != "ready" ? Catalog.Status : entries.Length == 0 ? "no_match" : "ok";
+        Log(name, new { status, index, imageId, returned = entries.Length, exact, ids = entries.Select(e => e.Id) });
+        return JsonSerializer.Serialize(new { status, results }, Json);
+    }
+
+    /// <summary>工具结果回到当前对话，本地资料库分支不经过外部检索接口。</summary>
     private async Task<string> InvokeAsync(string name, JsonObject args, List<object> images, CancellationToken token)
     {
         switch (name)
         {
+            case "guide_search":
+            case "guide_read":
+                return ReadLibrary(name, args, images);
             case "forget_guide_image":
                 _reference = null;
                 Log("image_cleared", new { });

@@ -108,6 +108,87 @@ public sealed class GuideToolTests
         Assert.Single(plugin.Queries);
     }
 
+    /// <summary>检索、读图、引用完整经过助手工具链，资料变更或缺失时不访问网络搜索。</summary>
+    [Fact]
+    public async Task LocalLibraryKeepsSearchOfflineAndLetsModelSelectPicture()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var library = new GuideLibrary(folder.FullName);
+            var path = Path.Combine(folder.FullName, "game_cn.json");
+            var photo = new GuideLibrary.Illustration("second view", new("image/jpeg", [255,216,255,1]));
+            var entry = new GuideLibrary.Entry("arch", "石拱门", ["找到拱门"], "沿河岸走",
+                "https://guide.example/arch", [photo]);
+            File.WriteAllText(path, JsonSerializer.Serialize(new[] { entry with { Id = "a", Steps = ["沿河探索"] }, entry }));
+            var catalog = library.Open("game_cn");
+            Assert.Equal("ready", catalog.Status);
+            Assert.Equal(2, catalog.Find("", null, null).Length);
+            Assert.Equal(entry.Id, Assert.Single(catalog.Find("石拱门", "找到拱门", 1)).Id);
+            Assert.Single(catalog.Find("现在需要找到拱门了", null, null));
+            Assert.Empty(catalog.Find("unknown", null, null));
+            Assert.Empty(library.Open("../game_cn").Entries);
+            Assert.Equal("missing", library.Open("game_en").Status);
+            const string chat = "/v1/chat/completions";
+            var transport = new StubHandler();
+            var plugin = new Plugin();
+            using var http = new AdvisorHttp(transport);
+            var service = new GuideSearch(http, plugin);
+            _settings.Provider = SearchProvider.Library;
+            var input = new AdvisorInput("game_cn", "goal", [1], Search: service);
+            transport.Json(chat, Call("guide_search", new { stepText = "找到拱门", count = 1 }),
+                configure: _ => transport.Json(chat, Call("guide_read", new { id = entry.Id, imageId = 1 }),
+                configure: _ => transport.Json(chat, Call("send_to_lumine", new { message = "continue",
+                    sourceIds = new[] { 1 }, sourceEvidence = new[] { new { sourceId = 1, quote = "河岸" } } }))));
+            var result = await new AdvisorModel(http, new(folder.FullName), library).AssessAsync(_settings, input, default);
+            Assert.Equal(2, result.SearchCount);
+            Assert.True(Assert.Single(result.Citations!).QuoteFound);
+            Assert.Equal(1, result.Lookup?.TitleOrSnippetMatches);
+            Assert.Equal(3, transport.Requests.Count);
+            var request = JsonNode.Parse(transport.Requests[0].Body)!.ToString();
+            Assert.Contains("guide_search", request);
+            Assert.DoesNotContain("web_search", request);
+            Assert.DoesNotContain("web_fetch", request);
+            Assert.DoesNotContain("list_search_engines", request);
+            Assert.DoesNotContain("second view", request);
+            Assert.DoesNotContain("/9j/AQ==", JsonNode.Parse(transport.Requests[1].Body)!.ToString());
+            Assert.Contains("/9j/AQ==", JsonNode.Parse(transport.Requests[2].Body)!.ToString());
+            Assert.DoesNotContain("/9j/AQ==", File.ReadAllText(Assert.Single(folder.GetFiles("*.jsonl")).FullName));
+            Assert.Empty(await service.FindAsync(_settings, new("test"), default));
+            Assert.Empty(plugin.Queries);
+            Assert.Empty(plugin.Pages);
+            File.WriteAllText(path, JsonSerializer.Serialize(new[] { entry, entry }));
+            Assert.Equal("invalid", library.Open(input.Game).Status);
+            File.WriteAllText(path, "[");
+            Assert.Equal("invalid", library.Open(input.Game).Status);
+            File.Delete(path);
+            Assert.Equal("missing", library.Open(input.Game).Status);
+            _settings.SearchEnabled = false;
+            var disabled = new AdvisorTools(_settings, input, library: library);
+            Assert.False(disabled.CanSearch);
+            Assert.DoesNotContain("guide_search", JsonSerializer.Serialize(disabled.Schemas()));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    /// <summary>缓存里大量同游戏泛化结果不能淹没特有章节名，给定步骤原文时优先匹配步骤。</summary>
+    [Fact]
+    public void SavedGuideRankingRewardsDistinctTitlesAndExactSteps()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var trace = new AdvisorTrace(folder.FullName);
+            var run = Guid.NewGuid();
+            var results = Enumerable.Range(0, 40).Select(i => new GuideSource(i == 39 ? "Game Moon" : "Game",
+                $"https://guide.example/{i}", i == 5 ? "cross bridge" : "quest route", "FreeResearch")).ToArray();
+            trace.Append(run.ToString("N"), "turn", 1, "search_results", new { results }, null);
+            Assert.Equal(results[39].Url, trace.FindSaved([run], new("Game quest route Moon"), null, default)[0].Url);
+            Assert.Equal(results[5].Url, Assert.Single(trace.FindSaved([run], new("Game Moon", 1), "cross bridge", default)).Url);
+        }
+        finally { folder.Delete(true); }
+    }
+
     /// <summary>按需或在插件故障后复用同一任务的公开资料，使用新的本轮编号读原页。</summary>
     [Theory]
     [InlineData(true)]
