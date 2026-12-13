@@ -8,6 +8,9 @@ public interface IAdvisorHistory
     /// <summary>可用的历史种类、数量和编号范围。</summary>
     HistoryIndex Index { get; }
 
+    /// <summary>当前图的短时对照，只在本段有连续的历史图时返回。</summary>
+    MotionComparison? Comparison => null;
+
     /// <summary>从新到旧读取一页，游标指向本页最后一项。</summary>
     HistoryPage Read(HistoryRead request);
 }
@@ -24,7 +27,12 @@ public sealed record HistoryRange(int Count, int? First, int? Last);
 
 /// <summary>批次已实际执行，保留按时间排列的键、相对鼠标位移和滚轮切片。</summary>
 public sealed record ExecutedBatch(int Id, double At, double? End, IReadOnlyList<ActionSlice> Slices,
-    string[]? ExtendedKeys = null, double? ExtensionMs = null);
+    string[]? ExtendedKeys = null, double? ExtensionMs = null, string[]? RetainedKeys = null,
+    string[]? InterruptedFromPrevious = null);
+
+/// <summary>前一张参照图和两帧之间完整执行的输入。鼠标位移是操作量，不能换算成角色距离。</summary>
+public sealed record MotionComparison(HistoryFrame Earlier, double ElapsedSeconds, int CompletedBatches,
+    long MouseDx, long MouseDy, string[] Keys);
 
 /// <summary>游戏模型输出的决策文字，执行结果与计划分开表示。</summary>
 public sealed record DecisionRecord(int Id, double At, string Text, string Status);

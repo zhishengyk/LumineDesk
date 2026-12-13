@@ -48,6 +48,7 @@ public class AgentLoopTests
             Assert.NotNull(request.Jpeg);
         });
         Assert.Equal([1, 2, 3], log.Records.Select(entry => entry.Step));
+        Assert.Empty(Ordered(log)[^1]["action_retained_keys"]!.AsArray());
         var records = Ordered(log);
         Assert.All(records, record =>
         {

@@ -33,6 +33,9 @@ public sealed class AdvisorApiTests
     private sealed class History(string run = "run") : IAdvisorHistory
     {
         /// <inheritdoc />
+        public MotionComparison? Comparison { get; init; }
+
+        /// <inheritdoc />
         public HistoryIndex Index { get; } = new(run, new(80, 1, 80), new(1, 21, 21), new(0, null, null), new(1, 21, 21),
             new Dictionary<string, int> { ["previous"] = 42, ["onDelivery"] = 45, ["later"] = 73 });
         /// <summary>实际收到的模型指令。</summary>
@@ -168,6 +171,41 @@ public sealed class AdvisorApiTests
         Assert.Equal("gate locked", first["closestEarlierView"]!["outcomeEvidence"]!.GetValue<string>());
         Assert.Contains("\"frameId\":3430", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
         Assert.Contains("\"elapsedSeconds\":87", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
+    /// <summary>首图与更新都按时间排列，标明输入，日志不包含图像。</summary>
+    [Fact]
+    public async Task ShowsMovementBeforeEachCurrentViewInChronologicalOrder()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string chat = "/v1/chat/completions";
+            var handler = new StubHandler();
+            handler.Json(chat, """{"choices":[{"message":{"tool_calls":[{"id":"id1","type":"function","function":{"name":"current_frame","arguments":"{}"}}]}}]}""",
+                configure: _ => handler.Json(chat, """{"choices":[{"message":{"content":"{}"}}]}"""));
+            using var http = new AdvisorHttp(handler);
+            var one = new History { Comparison = new(new(13, 79, [1]), 1, 2, 13, -3, ["a"]) };
+            var two = new History { Comparison = new(new(23, 82, [3]), 1, 3, 0, 0, ["w"]) };
+            await new AdvisorModel(http, new(directory.FullName)).AssessAsync(_options,
+                new("game", "goal", [2], one, FrameId: 17, At: 80,
+                    Refresh: _ => Task.FromResult(new AdvisorView([4], 27, 83, two))), default);
+            var messages = JsonNode.Parse(handler.Requests.Last().Body)!["messages"]!.AsArray();
+            foreach (var (message, before, after, dx) in new[] { (messages[1], "AQ==", "Ag==", 13),
+                         (messages.Last(), "Aw==", "BA==", 0) })
+            {
+                var parts = message!["content"]!.AsArray();
+                Assert.Contains("\"mouseDx\":" + dx, parts[^4]!["text"]!.GetValue<string>());
+                Assert.EndsWith(before, parts[^3]!["image_url"]!["url"]!.GetValue<string>());
+                Assert.Contains("Current frame", parts[^2]!["text"]!.GetValue<string>());
+                Assert.EndsWith(after, parts[^1]!["image_url"]!["url"]!.GetValue<string>());
+            }
+            var log = File.ReadAllText(Assert.Single(directory.GetFiles()).FullName);
+            Assert.Contains("\"comparisonFrame\":13", log);
+            Assert.Contains("\"comparisonFrame\":23", log);
+            Assert.DoesNotContain("base64", log);
+        }
+        finally { directory.Delete(true); }
     }
 
     /// <summary>参考资料作为观察数据交给助手，不取代原始目标或进入系统指令与工具日志。</summary>

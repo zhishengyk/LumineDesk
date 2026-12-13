@@ -604,6 +604,10 @@ public sealed class AgentLoop
         try
         {
             _game.Step(action, handoff, onSlice, BatchCompleted);
+            // Step 已在 finally 中执行保留或释放。只记录仍按住的模型键，不改变交接行为。
+            var retained = new JsonArray();
+            foreach (var key in _game.ActiveKeys) retained.Add(key);
+            timing["action_retained_keys"] = retained;
         }
         finally
         {

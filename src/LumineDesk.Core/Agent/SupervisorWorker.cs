@@ -54,6 +54,9 @@ internal sealed class SupervisorWorker
     /// <summary>仅随本工作者存活的视觉索引，接管或切换设置后丢弃。</summary>
     private readonly SceneRecall _recall = new();
 
+    /// <summary>从当前工作者首次接收的画面开始比较，不将接管前的图作为移动起点。</summary>
+    private int? _firstFrame;
+
     /// <summary>独立的停用令牌，随游戏停止一起取消。</summary>
     private readonly CancellationTokenSource _stop;
 
@@ -119,14 +122,14 @@ internal sealed class SupervisorWorker
     }
 
     /// <summary>非阻塞发布帧，且仅在画面相近时领取建议。</summary>
-    internal AdvisorHint? Offer(byte[] jpeg, int[] signature, int frameId = 0)
+    internal AdvisorHint? Offer(byte[] jpeg, int[] signature, int frameId = 0, double? capturedAt = null)
     {
         if (_stop.IsCancellationRequested)
         {
             return null;
         }
 
-        var sample = new Sample(jpeg, signature, _context.Clock.Now, frameId, _context.Clock.UnixNow);
+        var sample = new Sample(jpeg, signature, _context.Clock.Now, frameId, capturedAt ?? _context.Clock.UnixNow);
         if (Interlocked.Exchange(ref _sampleRequested, 0) != 0)
         {
             _frames.Writer.TryWrite(sample);
@@ -241,13 +244,14 @@ internal sealed class SupervisorWorker
     /// <summary>将历史和采集接口交给模型；只交接显式提交的游戏建议。</summary>
     private async Task<double?> AnalyzeAsync(Sample frame, List<ProgressNote> history, CancellationToken token)
     {
-        var snapshot = History.Snapshot(history, frame.Id);
+        var first = _firstFrame ??= frame.Id;
+        var snapshot = History.Snapshot(history, frame.Id, first, frame.At);
         // 更新当前图时同步刷新历史和建议的参考签名，旧画面不再参与场景比较。
         async Task<AdvisorView> Refresh(CancellationToken cancel)
         {
             Volatile.Write(ref _sampleRequested, 1);
             frame = await _frames.Reader.ReadAsync(cancel).ConfigureAwait(false);
-            snapshot = History.Snapshot(history, frame.Id);
+            snapshot = History.Snapshot(history, frame.Id, first, frame.At);
             return new(frame.Jpeg, frame.Id, frame.At, snapshot, _recall.Find(frame.Signature, frame.At, history));
         }
 

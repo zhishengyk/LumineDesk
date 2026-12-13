@@ -22,6 +22,56 @@ public sealed class SessionHistoryTests
         });
     }
 
+    /// <summary>按真实时间选择前图，忽略未完成或丢弃的操作，不穿过接管和历史断层。</summary>
+    [Fact]
+    public void MotionReferenceUsesAdjacentCapturesAndCompletedInputs()
+    {
+        var history = new SessionHistory(100);
+        for (var i = 0; i < 7; i++)
+        {
+            var at = 10 + i * .25;
+            history.Capture(i, at, [(byte)i]);
+            history.Started(i, [new ActionSlice(3, -1, 0, ["a"])]);
+            history.Commit(new JsonObject
+            {
+                ["observation_index"] = i, ["action_status"] = i == 3 ? "discarded" : "executed",
+                ["action_started_at_unix"] = at, ["action_finished_at_unix"] = at + .3,
+            });
+        }
+        var pair = Assert.IsType<MotionComparison>(history.Snapshot([], 7, 1, 11.5).Comparison);
+        Assert.Equal(3, pair.Earlier.Id);
+        Assert.Equal(1, pair.ElapsedSeconds);
+        Assert.Equal(2, pair.CompletedBatches);
+        Assert.Equal((6L, -2L), (pair.MouseDx, pair.MouseDy));
+        Assert.Equal("a", Assert.Single(pair.Keys));
+        Assert.Equal(6, history.Snapshot([], 7, 6, 11.5).Comparison!.Earlier.Id);
+        Assert.Null(history.Snapshot([], 7, 7, 11.5).Comparison);
+        Assert.Null(history.Snapshot([], 8, 1, 22).Comparison);
+        Assert.Null(history.Snapshot([], 9, 1, 11.9).Comparison);
+    }
+
+    /// <summary>保留和释放在历史动作中有区别，丢弃批次不伪造相邻交接。</summary>
+    [Fact]
+    public void TracksBreakOnlyForConfirmedReleaseBetweenAdjacentHolds()
+    {
+        var history = new SessionHistory(100);
+        for (var i = 0; i < 5; i++)
+        {
+            history.Capture(i, i + 10, [3]);
+            history.Started(i, [new ActionSlice(0, 0, 0, ["a"])]);
+            history.Commit(new JsonObject
+            {
+                ["observation_index"] = i, ["action_status"] = i == 3 ? "discarded" : "executed",
+                ["action_retained_keys"] = i == 0 ? new JsonArray("a") : new JsonArray(),
+            });
+        }
+        var rows = history.Snapshot([], 6).Read(new("actions", 5)).Actions!;
+        Assert.Null(rows[0].InterruptedFromPrevious);
+        Assert.Equal("a", Assert.Single(rows[1].InterruptedFromPrevious!));
+        Assert.Empty(rows[2].InterruptedFromPrevious!);
+        Assert.Null(rows[3].InterruptedFromPrevious);
+    }
+
     /// <summary>连续复述和前置变化不移动任务来源。原图只计一份预算，换任务和清空后释放。</summary>
     [Fact]
     public void TaskSourceSurvivesRepeatedUpdatesAndRollsOffWithTask()
@@ -60,6 +110,7 @@ public sealed class SessionHistoryTests
         history.Capture(1, 1, [30, 40]);
         Assert.Null(history.TrackedTaskFrameId);
         history.Track(new("Start", "Same"), default, source: new(2, 1, [30, 40]), evidence: "Now");
+        Assert.Null(history.Snapshot([], 2, 1, 1).Comparison);
         Assert.Equal(new TaskOrigin(1, 0, "Starting point"), history.TaskStart);
         Assert.Equal("Start", history.Track(null, default));
         Assert.Equal(2, Assert.Single(history.Snapshot([], 3).Read(new("frames", 3)).Frames!).Id);

@@ -105,7 +105,8 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         try
         {
             worker.History.Capture(observationIndex, frame.CapturedAtUnix, jpeg);
-            return worker.NeedsFrame ? worker.Offer(jpeg, encoder.ComputeSignature(frame), observationIndex + 1) : null;
+            return worker.NeedsFrame ? worker.Offer(jpeg, encoder.ComputeSignature(frame), observationIndex + 1,
+                frame.CapturedAtUnix) : null;
         }
         catch (Exception)
         {

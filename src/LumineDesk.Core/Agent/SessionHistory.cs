@@ -147,8 +147,16 @@ internal sealed class SessionHistory(long? imageBudget = null)
                         frame[0]![1]!.GetValue<int>(), frame[0]![2]!.GetValue<int>(),
                         frame[1]!.AsArray().Select(k => k!.GetValue<string>()).ToArray())).ToArray();
                 }
+                var retained = (record["action_retained_keys"] as JsonArray)?.Select(v => v!.GetValue<string>()).ToArray();
+                string[]? interrupted = null;
+                if (batch.Count > 0 && _actions.Count > 0 && _actions[^1] is
+                    { Slices.Count: > 0, RetainedKeys: { } previousKeys } previous && previous.Id == index)
+                {
+                    interrupted = previous.Slices[^1].Keys.Intersect(batch[0].Keys).Except(previousKeys).ToArray();
+                }
                 _actions.Add(new(index + 1, record.GetDouble("action_started_at_unix") ?? at,
-                    record.GetDouble("action_finished_at_unix"), batch, held, extension?.GetDouble("duration_ms")));
+                    record.GetDouble("action_finished_at_unix"), batch, held, extension?.GetDouble("duration_ms"),
+                    retained, interrupted));
                 foreach (var slice in batch)
                     foreach (var key in slice.Keys) _lastExecutedKeyFrame[key] = index + 1;
                 if (held is not null && extension?.GetDouble("duration_ms") is > 0)
@@ -163,18 +171,57 @@ internal sealed class SessionHistory(long? imageBudget = null)
     }
 
     /// <summary>冻结本次可读范围。新动作在下一次观察可见。文字观察仅由后台消费者更新。</summary>
-    internal IAdvisorHistory Snapshot(List<ProgressNote> notes, int currentFrame)
+    internal IAdvisorHistory Snapshot(List<ProgressNote> notes, int currentFrame, int firstFrame = 0, double at = 0)
     {
         lock (_gate)
         {
             var frames = _frames.Where(f => f.Id < currentFrame).ToArray();
+            // 在加入可能很老的任务起点前检索连续帧，避免把不同场景拼成一段运动。
+            var comparison = Compare(frames, firstFrame, currentFrame, at);
             if (_taskFrame is { } source && source.Id < currentFrame && (frames.Length == 0 || source.Id < frames[0].Id))
                 frames = [source, .. frames];
             var index = new HistoryIndex(Run, Range(_actions, item => item.Id), Range(_decisions, item => item.Id),
                 new(notes.Count, notes.Count == 0 ? null : 1, notes.Count == 0 ? null : notes.Count),
                 Range(frames, item => item.Id), new Dictionary<string, int>(_lastExecutedKeyFrame, StringComparer.Ordinal));
-            return new View(this, index, notes, frames);
+            return new View(this, index, notes, frames, comparison);
         }
+    }
+
+    /// <summary>从当前图向前取约一秒的连续片段，标明实际间隔，只汇总区间内完整执行的批次。</summary>
+    private MotionComparison? Compare(HistoryFrame[] frames, int first, int current, double at)
+    {
+        if (first <= 0 || current <= first || !double.IsFinite(at)) return null;
+        HistoryFrame? earlier = null;
+        var newerAt = at;
+        var newerId = current;
+        for (var i = frames.Length - 1; i >= 0; i--)
+        {
+            var f = frames[i];
+            if (f.Id < first || f.Id != newerId - 1 || !(newerAt - f.At is > 0 and <= 1)) break;
+            if (earlier is not null && Math.Abs(at - f.At - 1) > Math.Abs(at - earlier.At - 1)) break;
+            earlier = f;
+            if (at - f.At >= 1) break;
+            newerAt = f.At;
+            newerId = f.Id;
+        }
+        if (earlier is null) return null;
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        long dx = 0, dy = 0;
+        var count = 0;
+        for (var i = _actions.Count - 1; i >= 0; i--)
+        {
+            var batch = _actions[i];
+            if (batch.At < earlier.At) break;
+            if (batch.End is not { } end || end > at || batch.Id < first || batch.Id >= current) continue;
+            count++;
+            foreach (var slice in batch.Slices)
+            {
+                dx += slice.Dx;
+                dy += slice.Dy;
+                keys.UnionWith(slice.Keys);
+            }
+        }
+        return new(earlier, Math.Round(at - earlier.At, 3), count, dx, dy, keys.ToArray());
     }
 
     /// <summary>无需遍历整表即可取得可用范围。</summary>
@@ -183,8 +230,11 @@ internal sealed class SessionHistory(long? imageBudget = null)
 
     /// <summary>每张新图对应一个视图，翻页期间新加入的事件不会导致页码偏移。</summary>
     private sealed class View(SessionHistory owner, HistoryIndex index, List<ProgressNote> notes,
-        HistoryFrame[] frames) : IAdvisorHistory
+        HistoryFrame[] frames, MotionComparison? comparison) : IAdvisorHistory
     {
+        /// <inheritdoc />
+        public MotionComparison? Comparison => comparison;
+
         /// <inheritdoc />
         public HistoryIndex Index => index;
 

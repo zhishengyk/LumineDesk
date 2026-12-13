@@ -17,18 +17,31 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>本轮最近一次实际发出的查询，检索刷新画面后同样生效。</summary>
     private GuideLookup? _lookup;
     /// <summary>用本步真实工具记录提示检索状态，不替模型选择查询或触发操作。</summary>
-    internal string Review => "区分任务提示和常驻界面。对照 taskStart 和 closestEarlierView 核对成效，可查 task_changes。" +
+    internal string Review => "对照前后画面、固定地标和距离区分转镜头、接近和到达。画面重叠不代表到达。可查 task_changes。" +
         (!CanSearch ? "" : (_lookup ?? input.LastStepSearch) switch
         {
             null => "本步暂无检索记录。新步骤或重回原处时优先用 web_search 核实攻略。",
             { Returned: null } => "上次检索未拿到结果。",
-            { Returned: 0 } or { TitleOrSnippetMatches: 0 } => "上次标题和摘要未匹配步骤，可换词或核对正文。",
+            { Returned: 0 } => "上次未返回结果。",
+            { TitleOrSnippetMatches: 0 } => "摘要未命中步骤，相关页面可查正文。",
             _ => "",
         });
 
     /// <summary>只写公开资料的版本指纹，便于核实新一轮实际读取了哪次修改。</summary>
     private static string? Fingerprint(string? reference) => string.IsNullOrEmpty(reference) ? null :
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(reference)))[..12];
+
+    /// <summary>在实时图之前放参照图，单列采集间隔和已完成的模型输入。图像只进入图像字段。</summary>
+    internal static void AppendComparison(List<object> content, IAdvisorHistory? history)
+    {
+        if (history?.Comparison is not { } pair) return;
+        var details = JsonSerializer.Serialize(new
+        {
+            earlierFrame = pair.Earlier.Id, pair.ElapsedSeconds, pair.CompletedBatches, pair.MouseDx, pair.MouseDy, pair.Keys,
+        }, Json);
+        content.Add(new { type = "text", text = "较早画面，随后是当前画面。期间已完成的输入 " + details });
+        content.Add(HistoryTools.Image(pair.Earlier.Jpeg));
+    }
 
     /// <summary>按实际交接帧过滤同局输入。包含携带建议的请求，不把此前的按键当作执行结果。</summary>
     internal object? KeysSinceDelivery(IAdvisorHistory? history)
@@ -212,6 +225,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
             earlierFrame = input.ClosestEarlierView?.FrameId, referenceRevision = Fingerprint(input.SessionReference),
+            comparisonFrame = input.History?.Comparison?.Earlier.Id, comparisonSeconds = input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null,
             input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
@@ -351,10 +365,12 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         _frame = view.FrameId;
         _priorReads += _history?.Reads ?? 0;
         _history = new(view.History);
-        Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId });
+        Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId,
+            comparisonFrame = view.History.Comparison?.Earlier.Id, comparisonSeconds = view.History.Comparison?.ElapsedSeconds });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
             keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At), view.ClosestEarlierView,
             newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
+        AppendComparison(images, view.History);
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
         images.Add(HistoryTools.Image(view.Jpeg));
         return JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index }, Json);
