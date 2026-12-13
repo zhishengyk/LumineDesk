@@ -102,7 +102,8 @@ LumineDesk 是 Lumine2 的 Windows 单实例客户端。模型请求、动作解
 ### 5.8 主程序与便携数据
 
 - 以 exe 所在目录为根。内置提示词放在 `prompts/`，用户覆盖放在 `User/prompts/games/`，程序日志放在 `log/`，执行记录默认放在 `execution_data/`。单文件发布禁用 `IncludeAllContentForSelfExtract`，避免 `AppContext.BaseDirectory` 指向解压目录。
-- `User/settings.json` 防抖 500 ms 后原子写入，损坏时另存为 `.broken` 并加载默认值。API Key 用 DPAPI 加密。运行中修改会话参数只影响下一次启动。
+- `User/settings.json` 首次启动时创建。界面修改后防抖 500 ms，退出时也检查待保存的变化。与加载或上次成功保存时的界面快照相比没有变化就不写盘。保存时重读磁盘，只合并本地修改的字段，保留外部修改和未知字段，再原子替换。对象按字段合并，数组整体处理，同一字段冲突时以本次界面修改为准。
+- 外部修改在重启后加载，不主动更新当前界面或运行中的会话。启动时配置损坏则备份为 `.broken` 并加载默认值。运行中遇到未写完的 JSON 时保留原文件和待保存的修改，留待下次保存重试。API Key 用 DPAPI 加密。
 
 ### 5.9 模拟环境
 

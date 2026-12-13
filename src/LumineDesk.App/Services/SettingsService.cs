@@ -25,6 +25,9 @@ public sealed class SettingsService
     /// <summary>防抖计时器（界面线程）。</summary>
     private readonly DispatcherTimer _timer;
 
+    /// <summary>上次读取或成功保存时的界面快照。不能用合并后的磁盘值代替，否则下次会误判为界面修改。</summary>
+    private AppSettings? _lastSaved;
+
     /// <summary>读取设置；首次启动生成本地 JSON；文件损坏时备份为 .broken 并使用默认值。</summary>
     public SettingsService(SettingsStore store, ILogger<SettingsService> logger, Composition.AppPaths paths)
     {
@@ -36,16 +39,24 @@ public sealed class SettingsService
         }
         catch (Exception exception)
         {
-            logger.LogError(exception, "Cannot read {Path}; using defaults. The broken file is kept as .broken", paths.SettingsFile);
-            TryBackup(paths.SettingsFile);
+            logger.LogError(exception, "Cannot read {Path}; using defaults", paths.SettingsFile);
+            if (exception is JsonException)
+            {
+                TryBackup(paths.SettingsFile);
+            }
+
             Current = new AppSettings();
         }
 
         _timer = new DispatcherTimer { Interval = SaveDelay };
         _timer.Tick += (_, _) => Flush();
 
-        // 首次启动就落盘，便于查看和编辑；已有配置只读取，避免启动时覆盖用户文件。
-        if (!File.Exists(paths.SettingsFile))
+        // 首次启动或移走损坏的文件后创建默认配置。已有文件只建立比较基线。
+        if (File.Exists(paths.SettingsFile))
+        {
+            _lastSaved = Snapshot();
+        }
+        else
         {
             Flush();
         }
@@ -61,13 +72,14 @@ public sealed class SettingsService
         _timer.Start();
     }
 
-    /// <summary>立即保存。失败只记录日志，不影响运行。</summary>
+    /// <summary>保存本地变化。写入失败时保留原快照，下一次防抖或退出时可重试。</summary>
     public void Flush()
     {
         _timer.Stop();
         try
         {
-            _store.Save(Current);
+            _store.Save(Current, _lastSaved);
+            _lastSaved = Snapshot();
         }
         catch (Exception exception)
         {
@@ -82,12 +94,12 @@ public sealed class SettingsService
         return JsonSerializer.Deserialize<AppSettings>(bytes, SettingsStore.SerializerOptions)!;
     }
 
-    /// <summary>保留损坏的设置文件，便于用户找回。</summary>
+    /// <summary>仅在启动时将无法解析的文件改名备份。若失败则保留原件，后续保存仍须检查磁盘内容。</summary>
     private static void TryBackup(string path)
     {
         try
         {
-            File.Copy(path, path + ".broken", overwrite: true);
+            File.Move(path, path + ".broken", overwrite: true);
         }
         catch (IOException)
         {

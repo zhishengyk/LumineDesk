@@ -57,9 +57,7 @@ public sealed class SettingsStore
             return new AppSettings();
         }
 
-        var node = JsonNode.Parse(File.ReadAllText(_path),
-                       documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })
-                   ?? throw new JsonException($"{_path} is empty");
+        var node = ReadDocument();
         var settings = node.Deserialize<AppSettings>(SerializerOptions) ?? new AppSettings();
 
         // 调试选项只在本次运行有效：旧版本保存过的值也不读取，启动时全部关闭。
@@ -81,16 +79,91 @@ public sealed class SettingsStore
         return settings;
     }
 
-    /// <summary>原子保存设置，API Key 加密后写入；调试选项不写入。</summary>
-    public void Save(AppSettings settings)
+    /// <summary>读取原始对象以保留未知字段和密钥密文。解析失败时不覆盖外部文件。</summary>
+    private JsonObject ReadDocument() =>
+        JsonNode.Parse(File.ReadAllText(_path),
+            documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })
+        as JsonObject ?? throw new JsonException($"Expected a settings object in {_path}");
+
+    /// <summary>提取用于比较的持久化字段，排除仅对本次会话有效的调试选项。</summary>
+    private static JsonObject PersistentFields(AppSettings settings)
     {
         var node = JsonSerializer.SerializeToNode(settings, SerializerOptions)!.AsObject();
         node.Remove(DebugPropertyName);
-        if (!string.IsNullOrEmpty(settings.ModelServer.ApiKey))
+        return node;
+    }
+
+    /// <summary>首次写入完整设置。提供上次的界面快照时，仅向最新磁盘内容合并本地变化。</summary>
+    public void Save(AppSettings settings, AppSettings? previous = null)
+    {
+        var node = PersistentFields(settings);
+        var keyFromClient = true;
+        if (previous is not null)
         {
-            node["model_server"]!["api_key"] = ProtectedPrefix + _protector.Protect(settings.ModelServer.ApiKey);
+            var before = PersistentFields(previous);
+            if (JsonNode.DeepEquals(before, node))
+            {
+                return;
+            }
+
+            if (File.Exists(_path))
+            {
+                var latest = ReadDocument();
+                // 省略 games 表示使用全部内置配置，空字典则表示用户已清空列表。
+                if (!latest.ContainsKey("games") && !JsonNode.DeepEquals(before["games"], node["games"]))
+                {
+                    latest["games"] = JsonSerializer.SerializeToNode(AppSettings.CreateDefaultGames(), SerializerOptions);
+                }
+
+                MergeChanges(latest, before, node);
+                latest.Remove(DebugPropertyName);
+                node = latest;
+                keyFromClient = previous.ModelServer.ApiKey != settings.ModelServer.ApiKey;
+            }
+        }
+
+        // 界面输入的密钥一律加密。外部已加密的值原样保留，避免重复加密或写回旧密钥。
+        if (node["model_server"]?["api_key"]?.GetValue<string>() is { Length: > 0 } key &&
+            (keyFromClient || !key.StartsWith(ProtectedPrefix, StringComparison.Ordinal)))
+        {
+            node["model_server"]!["api_key"] = ProtectedPrefix + _protector.Protect(key);
         }
 
         AtomicFile.WriteAllText(_path, node.ToJsonString(SerializerOptions));
+    }
+
+    /// <summary>递归合并对象和字典，数组作为单项替换。仅删除界面明确移除的键。</summary>
+    private static void MergeChanges(JsonObject target, JsonObject before, JsonObject current)
+    {
+        foreach (var (name, _) in before)
+        {
+            if (!current.ContainsKey(name))
+            {
+                target.Remove(name);
+            }
+        }
+
+        foreach (var (name, value) in current)
+        {
+            if (before.TryGetPropertyValue(name, out var old) && JsonNode.DeepEquals(old, value))
+            {
+                continue;
+            }
+
+            if (value is JsonObject child)
+            {
+                if (target[name] is not JsonObject nested)
+                {
+                    nested = new JsonObject();
+                    target[name] = nested;
+                }
+
+                MergeChanges(nested, old as JsonObject ?? new JsonObject(), child);
+            }
+            else
+            {
+                target[name] = value?.DeepClone();
+            }
+        }
     }
 }
