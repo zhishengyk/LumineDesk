@@ -20,7 +20,11 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null, double WaitRemainingSeconds = 0,
     GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null,
     ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null,
-    TaskOrigin? TaskStart = null);
+    TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null);
+
+/// <summary>相似历史画面的文字索引与已送达的建议。亮度差越小越相似，不证明处于同一场景。</summary>
+public sealed record EarlierView(int ObservationId, int? FrameId, double SecondsAgo, double MeanPixelDifference,
+    string Evidence, string? Delivered, string? Expected, string? Outcome, string? OutcomeEvidence);
 
 /// <summary>本局首次追踪当前任务的时间与观察，独立于可淘汰的图像缓存。</summary>
 public sealed record TaskOrigin(int FrameId, double At, string Evidence);
@@ -29,7 +33,8 @@ public sealed record TaskOrigin(int FrameId, double At, string Evidence);
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);
 
 /// <summary>模型主动更新的画面和同一时刻的历史目录。</summary>
-public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHistory History);
+public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHistory History,
+    EarlierView? ClosestEarlierView = null);
 
 /// <summary>视觉模型判断的当前阶段、证据、下一步和可验证的结果。</summary>
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,

@@ -15,7 +15,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>本轮开始时的游标，多次刷新后仍呈现一闪而过的提示。</summary>
     private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
     /// <summary>在当前画面旁提示核对记忆。</summary>
-    internal const string Review = "区分对白、常驻界面和任务提示。目标偏离时可查 task_changes 和 trackedTaskFrameId 原图。";
+    internal const string Review = "区分任务提示和常驻界面。closestEarlierView 仅供比对。重回旧位置时核对成效，可查 task_changes 和 trackedTaskFrameId 原图。";
 
     /// <summary>按实际交接帧过滤同局输入。包含携带建议的请求，不把此前的按键当作执行结果。</summary>
     internal object? KeysSinceDelivery(IAdvisorHistory? history)
@@ -198,6 +198,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
+            earlierFrame = input.ClosestEarlierView?.FrameId,
             input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
@@ -334,9 +335,9 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         _frame = view.FrameId;
         _priorReads += _history?.Reads ?? 0;
         _history = new(view.History);
-        Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id) });
+        Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
-            keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At),
+            keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At), view.ClosestEarlierView,
             newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
         images.Add(HistoryTools.Image(view.Jpeg));

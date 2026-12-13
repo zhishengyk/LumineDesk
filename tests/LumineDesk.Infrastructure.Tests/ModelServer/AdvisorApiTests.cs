@@ -152,10 +152,11 @@ public sealed class AdvisorApiTests
         handler.Json(chat, """{"choices":[{"message":{"tool_calls":[{"id":"id1","type":"function","function":{"name":"current_frame","arguments":"{}"}}]}}]}""",
             configure: _ => handler.Json(chat, """{"choices":[{"message":{"content":"{}"}}]}"""));
         using var http = new AdvisorHttp(handler);
+        var match = new EarlierView(7, 3156, 54, 2, "Back at pier", "Try again", "gate opens", "failed", "gate locked");
         await new AdvisorModel(http).AssessAsync(_options,
             new("game", "goal", [5], FrameId: 3453, At: 160, TrackedTask: "Approach marker",
-                Refresh: _ => Task.FromResult(new AdvisorView([6], 3592, 187, new History())),
-                TaskStart: new(3139, 100, "336 m")), default);
+                Refresh: _ => Task.FromResult(new AdvisorView([6], 3592, 187, new History(), match with { FrameId = 3430 })),
+                TaskStart: new(3139, 100, "336 m"), ClosestEarlierView: match), default);
         var request = JsonNode.Parse(handler.Requests.Last().Body)!;
         var messages = request["messages"]!.AsArray();
         var first = JsonNode.Parse(messages[1]!["content"]![0]!["text"]!.GetValue<string>())!;
@@ -163,6 +164,9 @@ public sealed class AdvisorApiTests
         Assert.Equal(3139, first["taskStart"]!["frameId"]!.GetValue<int>());
         Assert.Equal("336 m", first["taskStart"]!["evidence"]!.GetValue<string>());
         Assert.Equal(60, first["taskStart"]!["elapsedSeconds"]!.GetValue<double>());
+        Assert.Equal(3156, first["closestEarlierView"]!["frameId"]!.GetValue<int>());
+        Assert.Equal("gate locked", first["closestEarlierView"]!["outcomeEvidence"]!.GetValue<string>());
+        Assert.Contains("\"frameId\":3430", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
         Assert.Contains("\"elapsedSeconds\":87", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
     }
 

@@ -48,6 +48,9 @@ internal sealed class SupervisorWorker
     /// <summary>只从同一任务的本地记忆恢复会话编号，检索词和模型不能指定其他会话。</summary>
     private readonly HashSet<Guid> _guideRuns = [];
 
+    /// <summary>仅随本工作者存活的视觉索引，接管或切换设置后丢弃。</summary>
+    private readonly SceneRecall _recall = new();
+
     /// <summary>独立的停用令牌，随游戏停止一起取消。</summary>
     private readonly CancellationTokenSource _stop;
 
@@ -242,7 +245,7 @@ internal sealed class SupervisorWorker
             Volatile.Write(ref _sampleRequested, 1);
             frame = await _frames.Reader.ReadAsync(cancel).ConfigureAwait(false);
             snapshot = History.Snapshot(history, frame.Id);
-            return new(frame.Jpeg, frame.Id, frame.At, snapshot);
+            return new(frame.Jpeg, frame.Id, frame.At, snapshot, _recall.Find(frame.Signature, frame.At, history));
         }
 
         var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, snapshot,
@@ -252,7 +255,8 @@ internal sealed class SupervisorWorker
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
             history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference, _guideRuns,
             history.FindLast(n => n.Run == History.Run && n.State == "attempt" && n.Outcome == "failed"),
-            History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart);
+            History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
+            _recall.Find(frame.Signature, frame.At, history));
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
@@ -278,6 +282,7 @@ internal sealed class SupervisorWorker
             SearchCount: _status.SearchCount + result.SearchCount, Goal: _context.Goal, TrackedTask: trackedTask);
         token.ThrowIfCancellationRequested();
         var updated = Remember(history, result, phase, frame.At, frame.Id, History.Run);
+        _recall.Add(history.Count - 1, frame.Signature);
         if (updated >= 0) Persist(updated + 1, history[updated], token);
         Persist(history.Count, history[^1], token);
         if (ticket is null) return result.NextObservationSeconds;

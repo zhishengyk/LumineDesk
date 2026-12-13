@@ -71,7 +71,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
             input.Game, input.Goal, input.TrackedTask, input.FrameId, input.At, input.CanAppend, input.CanReplan,
             input.Prerequisite, input.TrackedTaskFrameId, input.SessionReference, input.NewDecisions, input.PreviousObservation, input.LastDelivery,
             keysSinceDelivery = tools.KeysSinceDelivery(input.History), taskStart = tools.TaskStart(input.At),
-            input.LastFailedAttempt, input.WaitRemainingSeconds,
+            input.LastFailedAttempt, input.ClosestEarlierView, input.WaitRemainingSeconds,
             history = input.History?.Index,
             searchProvider = tools.CanSearch ? options.Provider.ToString() : null,
         }, AdvisorTools.Json);
