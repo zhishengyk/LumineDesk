@@ -56,7 +56,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
 
     /// <summary>读取当前任务，或应用带依据的显式变更。普通建议和临时目标均不影响它。</summary>
     internal string Track(TaskUpdate? update, CancellationToken token, int? reviewed = null, HistoryFrame? source = null,
-        string? evidence = null)
+        string? evidence = null, string? goalChange = null)
     {
         lock (_gate)
         {
@@ -69,11 +69,15 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 {
                     _trackedTask = task;
                     _taskStart = task.Length > 0 && source is { Id: > 0 }
-                        ? new(source.Id, source.At, string.IsNullOrWhiteSpace(evidence) ? update.Reason : evidence)
+                        ? new(source.Id, source.At, string.IsNullOrWhiteSpace(evidence) ? update.Reason : evidence,
+                            string.IsNullOrWhiteSpace(goalChange) ? null : goalChange.Trim())
                         : null;
                     _taskFrame = task.Length > 0 && source is { Id: > 0, Jpeg.Length: > 0 } ? source : null;
                     TrimFrames();
                 }
+                // 前置切换时保留原任务的起始时间，但不再预送旧阶段的进度。
+                else if (_taskStart is not null && update.Prerequisite is { } next && next.Trim() != _prerequisite)
+                    _taskStart = _taskStart with { GoalChangeAtStart = null };
                 _prerequisite = _trackedTask.Length == 0 ? "" : update.Prerequisite?.Trim() ?? _prerequisite;
             }
             return _trackedTask;

@@ -299,6 +299,44 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>只保留首次追踪时的进度作比较，同名步骤内改写现场记忆不会覆盖起点。前置或任务变化后不再携带。</summary>
+    [Theory]
+    [InlineData("progress", "Found two clues")]
+    [InlineData("blocked", null)]
+    public async Task OriginProgressFollowsTheReportedStep(string state, string? initial)
+    {
+        var fake = new Replay();
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            (string Task, string? Prerequisite, string? Expected)[] turns =
+            [
+                ("Clues", null, null),
+                ("Clues", null, initial),
+                ("Clues", "Solve lock", initial),
+                ("Next room", "", null),
+                ("", "", "Opened gate"),
+                ("", "", null),
+            ];
+            var i = 0;
+            foreach (var (task, prerequisite, expected) in turns)
+            {
+                fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0, State = i == 0 ? state : "progress",
+                    TaskUpdate = new(task, "Journal", prerequisite), StepMemory = "New position",
+                    GoalChange = i == 0 ? " Found two clues " : i == 3 ? "Opened gate" : "Moved" };
+                await WaitUntil(() => worker.NeedsFrame);
+                Assert.Null(worker.Offer([1], [1], ++i));
+                await WaitUntil(() => Volatile.Read(ref fake.Saves) == i);
+                Assert.Equal(expected, fake.LastInput!.TaskStart?.GoalChangeAtStart);
+            }
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>以请求帧登记尝试，零间隔复查也须等回执。后续助手能区分最近失败和原任务出处。</summary>
     [Fact]
     public async Task AttemptStartsAtDeliveryAndNextObservationSeesTheFailure()

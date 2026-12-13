@@ -63,8 +63,8 @@ internal sealed partial class AdvisorTools
     {
         get
         {
-            var notice = CanInspect && input.PreviousObservation?.State == "undelivered"
-                ? "上次未送达。若画面变化太快，可用 current_frame(holdSeconds=秒数) 暂停输入并取新图，回复即恢复。\n" : "";
+            var notice = CanInspect && input.PreviousObservation?.State is "undelivered" or "blocked"
+                ? "界面变化快时可用 current_frame(holdSeconds=秒数) 暂停输入取新图，回复即恢复。口头要求停下无法确保等待。\n" : "";
             if (StepPassages is not { } passages) return notice + Review;
             var entries = passages.Select((p, i) => new
             {

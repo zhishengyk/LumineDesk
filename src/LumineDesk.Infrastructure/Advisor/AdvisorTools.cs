@@ -76,7 +76,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
 
     /// <summary>显式提供观察起点和跨度，原图是否可查由 trackedTaskFrameId 单独表示。</summary>
     internal object? TaskStart(double at) => input.TaskStart is { } start
-        ? new { start.FrameId, evidence = CompactNotes ? null : start.Evidence, elapsedSeconds = Math.Max(0, at - start.At) } : null;
+        ? new { start.FrameId, start.GoalChangeAtStart, evidence = CompactNotes ? null : start.Evidence,
+            elapsedSeconds = Math.Max(0, at - start.At) } : null;
 
     /// <summary>仅记录允许落盘的工具参数、来源与状态。</summary>
     internal void Log(string kind, object data) =>
@@ -232,7 +233,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         "parameters":{"type":"object","properties":{
           "message":{"type":"string","minLength":1,"description":"Brief next action for the current scene and its visible result."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
-          "stepMemory":{"type":"string","description":"Replace your short record of verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
+          "stepMemory":{"type":"string","description":"Replace your brief record of completed items, verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
           "goalChange":{"type":"string","description":"Visible change toward the goal for progress or completion."},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
             "properties":{"stepText":{"type":"string","description":"Copy the tracker or journal step verbatim. Exclude the user goal, notifications, distance and changing counts. Empty to clear on completion."},

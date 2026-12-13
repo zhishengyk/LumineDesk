@@ -48,8 +48,8 @@ public sealed record SiteContinuation(string Text,
 public sealed record EarlierView(int ObservationId, int? FrameId, double SecondsAgo, double MeanPixelDifference,
     string Evidence, string? Delivered, string? Expected, string? Outcome, string? OutcomeEvidence);
 
-/// <summary>本局首次追踪当前任务的时间与观察，独立于可淘汰的图像缓存。</summary>
-public sealed record TaskOrigin(int FrameId, double At, string Evidence);
+/// <summary>本局首次追踪当前任务的时间、观察和当时报告的进展。仅作历史对照，独立于可淘汰的图像缓存。</summary>
+public sealed record TaskOrigin(int FrameId, double At, string Evidence, string? GoalChangeAtStart = null);
 
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);

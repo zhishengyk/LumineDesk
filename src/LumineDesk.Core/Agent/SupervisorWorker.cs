@@ -374,7 +374,8 @@ internal sealed class SupervisorWorker
         _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
-            result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence);
+            result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence,
+            result.State == "progress" ? result.GoalChange : null);
         _prefetch = result.NextRead;
         if (result.TaskUpdate is not null || result.State == "complete" || trackedTask.Length > 0) _unverifiedStep = null;
         // 在交接本轮新建议之前划分步骤。重复报出原文不会抹掉已核实的信息。

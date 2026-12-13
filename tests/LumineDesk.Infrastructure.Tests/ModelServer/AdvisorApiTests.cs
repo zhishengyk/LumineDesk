@@ -420,6 +420,36 @@ public sealed class AdvisorApiTests
         Assert.Empty(assessment.Hint);
     }
 
+    /// <summary>攻略和精简历史同时出现时，起点的简短进展随取图保留，不带回旧路线。受阻提示仅在允许暂停时出现。</summary>
+    [Theory]
+    [InlineData("blocked", true, true)]
+    [InlineData("blocked", false, false)]
+    [InlineData("progress", true, false)]
+    public async Task GuideKeepsEntryProgressWhenRefreshing(string state, bool allow, bool notice)
+    {
+        _options.Provider = SearchProvider.Community;
+        _options.AllowTimedWait = allow;
+        const string chat = "/v1/chat/completions";
+        var handler = new StubHandler();
+        handler.Json(chat, """{"choices":[{"message":{"tool_calls":[{"id":"id1","type":"function","function":{"name":"current_frame","arguments":"{}"}}]}}]}""",
+            configure: _ => handler.Json(chat, """{"choices":[{"message":{"content":"{}"}}]}"""));
+        using var http = new AdvisorHttp(handler);
+        var lookup = new GuideLookup("Trip", "Hall", 1, 1, false, Passages: [new("Trip", "Try the door", true)]);
+        var input = new AdvisorInput("game", "goal", [1], new History(), At: 21, Search: new GuideSearch(http),
+            Refresh: _ => Task.FromResult(new AdvisorView([2], 22, 25, new History())),
+            RefreshWithHold: (_, _) => throw new InvalidOperationException(),
+            PreviousObservation: new("", "old route", "", "", "", "unknown", state),
+            TrackedTask: "Hall", LastStepSearch: lookup, TaskStart: new(3, 5, "old route", "Two clues collected"));
+        await new AdvisorModel(http).AssessAsync(_options, input, default);
+        var messages = JsonNode.Parse(handler.Requests.Last().Body)!["messages"]!.AsArray();
+        var first = messages[1]!["content"]!.AsArray();
+        var start = JsonNode.Parse(first[0]!["text"]!.GetValue<string>())!["taskStart"]!;
+        Assert.Equal("Two clues collected", start["goalChangeAtStart"]!.GetValue<string>());
+        Assert.Equal(notice, first.ToJsonString().Contains("holdSeconds"));
+        Assert.DoesNotContain("old route", messages.ToJsonString());
+        Assert.Contains("\"goalChangeAtStart\":\"Two clues collected\"", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
+    }
+
     /// <summary>来源画面淘汰后仍可比较当前与开始时的真实时间和文字。重新取图按最新时间计算。</summary>
     [Fact]
     public async Task CurrentAndRefreshedFramesShowElapsedTimeAfterImageEviction()
