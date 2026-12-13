@@ -144,8 +144,11 @@ public sealed class SupervisorTests
     public void TaskChangesBelongOnlyToOneRun()
     {
         var history = new SessionHistory();
-        Assert.Equal("A", history.Track(new("A", "journal"), default));
+        Assert.Equal("A", history.Track(new("A", "journal", "P"), default));
         Assert.Equal("A", history.Track(new("B", ""), default));
+        Assert.Equal("P", history.Prerequisite);
+        Assert.Equal("A", history.Track(new("A", "unlocked", ""), default));
+        Assert.Empty(history.Prerequisite);
         Assert.Empty(new SessionHistory().Track(null, default));
         Assert.Throws<OperationCanceledException>(() => history.Track(new("B", "late"), new(true)));
         Assert.Equal("A", history.Track(null, default));

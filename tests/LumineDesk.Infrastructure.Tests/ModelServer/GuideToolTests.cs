@@ -209,6 +209,63 @@ public sealed class GuideToolTests
         Assert.Contains("source-page-text", messages.Last()!["content"]!.ToString());
     }
 
+    /// <summary>模拟检索期间短暂出现的前置提示。</summary>
+    private sealed class BriefNotice : IAdvisorHistory
+    {
+        /// <inheritdoc />
+        public HistoryIndex Index { get; } = new(Guid.NewGuid().ToString("N"), new(0, null, null),
+            new(1, 42, 42), new(0, null, null), new(0, null, null));
+
+        /// <inheritdoc />
+        public HistoryPage Read(HistoryRead request) =>
+            new("decisions", null, [], Decisions: [new(42, 3, "先完成支线", "executed")]);
+    }
+
+    /// <summary>搜索、读页后都能看到短时提示。记录采纳编号，不落盘请求头、图像和无效查询。</summary>
+    [Fact]
+    public async Task RecheckAndTraceSources()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var transport = new StubHandler();
+            const string chat = "/v1/chat/completions";
+            _settings.Provider = SearchProvider.FreeResearch;
+            using var http = new AdvisorHttp(transport);
+            var history = new BriefNotice();
+            var frame = 42;
+            var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http, new Plugin()),
+                Refresh: _ => Task.FromResult(new AdvisorView([2], ++frame, 5, history)));
+            var send = Call("send_to_lumine", new
+            {
+                message = "查看任务日志", sourceIds = new[] { 1, 1, 99 },
+                taskUpdate = new TaskUpdate("主线", "屏幕提示", "支线"),
+            });
+            transport.Json(chat, Call("web_search", new { query = "UID 123456789" }),
+                configure: _ => transport.Json(chat, Call("web_search", new { query = "任务步骤", stepText = "end-of-result", count = 1 }),
+                configure: _ => transport.Json(chat, Call("web_fetch", new { sourceId = 1 }),
+                configure: _ => transport.Json(chat, send))));
+            var result = await new AdvisorModel(http, new(folder.FullName)).AssessAsync(_settings, input, default);
+            Assert.Equal("支线", result.TaskUpdate!.Prerequisite);
+            Assert.Equal(44, frame);
+            var messages = JsonNode.Parse(transport.Requests.Last().Body)!["messages"]!.AsArray();
+            Assert.Contains("先完成支线", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
+            var log = File.ReadAllText(Assert.Single(folder.GetFiles()).FullName);
+            Assert.DoesNotContain("local-only", log);
+            Assert.DoesNotContain("123456789", log);
+            Assert.DoesNotContain("base64", log);
+            Assert.Contains("任务步骤", log);
+            Assert.Contains("page_read", log);
+            Assert.Contains("end-of-result", log);
+            Assert.Contains("\"matchingSourceIds\":[1]", log);
+            Assert.Contains("\"containsStep\":false", log);
+            var last = JsonNode.Parse(log.Trim().Split('\n')[^1])!;
+            Assert.Equal(result.TurnId, last["turnId"]!.GetValue<string>());
+            Assert.Equal("[1]", last["data"]!["sourceIds"]!.ToJsonString());
+        }
+        finally { folder.Delete(true); }
+    }
+
     /// <summary>普通文本、伪造的 hint 字段或无效网页编号不会导致发送或任意联网。</summary>
     [Fact]
     public async Task FinalJsonIsNeverAnImplicitSend()

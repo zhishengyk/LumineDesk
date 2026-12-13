@@ -6,18 +6,39 @@ using LumineDesk.Core.Ports;
 namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>一次观察持有一套授权接口，搜索结果编号只在该轮内有效。</summary>
-internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput input)
+internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null)
 {
+    /// <summary>从查询贯穿到推理回执的单轮编号。</summary>
+    private readonly string _turn = Guid.NewGuid().ToString("N");
+    /// <summary>最近交给模型的观察编号。</summary>
+    private int _frame = input.FrameId;
+    /// <summary>本轮开始时的游标，多次刷新后仍呈现一闪而过的提示。</summary>
+    private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
+    /// <summary>区分游戏中实际提示与角色下一步打算。</summary>
+    internal const string Review = """
+        核对 newDecisions 中转述的游戏提示，区分提示原文和角色接下来打算做什么。
+        若提示需先完成另一项，哪怕名称与记忆里的任务相同，也先让 Lumine2 打开任务日志查看限制和前置。
+        名称相同可能是旧记忆归属错误。只有任务详情能排除限制，不能凭追踪标记、旧结论或相邻步骤攻略否定它。
+        不要把前置当成当前步骤或继续按原路线赶路。用 taskUpdate 分别记录主任务和前置。
+        给 Lumine2 的消息只写当前最需要做的动作和可见的验收标志，使用目标语言。正常推进时可只观察。
+        """;
+
+    /// <summary>仅记录允许落盘的工具参数、来源与状态。</summary>
+    internal void Log(string kind, object data) =>
+        trace?.Append(input.History?.Index.Run ?? _turn, _turn, _frame, kind, data, settings.ApiKey);
+
     /// <summary>当前画面对应的只读历史。</summary>
     private HistoryTools? _history = input.History is null ? null : new(input.History);
     /// <summary>更换快照前已经读取的历史页数。</summary>
     private int _priorReads;
     /// <summary>本轮检索返回的来源，模型只按编号选择网页。</summary>
     private readonly List<GuideSource> _sources = [];
+    /// <summary>按来源保留模型选择的公开步骤原文，用于标注后续读页结果。</summary>
+    private readonly Dictionary<int, string> _stepText = [];
     /// <summary>实际发起的搜索及正文请求次数。</summary>
     private int _webCalls;
     /// <summary>历史、模型输出和网页在输入中作为普通数据。</summary>
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
@@ -28,6 +49,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         "description":"Search public game guides. Select the result count or omit it for the provider default. Results include source IDs and provider text. Use only public game terms; never include private data, credentials, player identifiers, chat or URLs.",
         "parameters":{"type":"object","properties":{
           "query":{"type":"string"},"count":{"type":"integer","minimum":1},
+          "stepText":{"type":"string","description":"Verbatim public step label without distance or game name. Checked locally against titles, snippets and fetched text. No results are filtered."},
           "objective":{"type":"string","description":"Optional search objective."},
           "page":{"type":"integer","minimum":1,"description":"Starting page for custom JSON search only."},
           "depth":{"type":"integer","minimum":1,"maximum":5,"description":"FreeResearch plugin research depth, if a research pass is desired."}
@@ -54,14 +76,16 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>显式提交模型自己编写的游戏内消息，结束本轮观察。</summary>
     private static readonly JsonNode Send = JsonNode.Parse("""
         {"type":"function","function":{"name":"send_to_lumine",
-        "description":"Finish this turn and submit your own in-game message to Lumine2 after the image. Call alone. No other answer or tool automatically sends guidance. Delivery depends on the current scene and service capability.",
+        "description":"Finish this turn and submit your own in-game message to Lumine2 after the image. Call alone. A plan, observation or taskUpdate does not ask Lumine2 to act. Delivery depends on the current scene and service capability.",
         "parameters":{"type":"object","properties":{
           "message":{"type":"string","minLength":1},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
-            "properties":{"task":{"type":"string","description":"Exact task, step and destination. Empty to clear on completion."},
+            "properties":{"task":{"type":"string","description":"Parent task, step and destination. Empty to clear on completion."},
+            "prerequisite":{"type":"string","description":"Separate blocking requirement and its current step. Empty when resolved."},
             "reason":{"type":"string","description":"Evidence for the change."}},
             "required":["task","reason"],"additionalProperties":false},
+          "sourceIds":{"type":"array","items":{"type":"integer","minimum":1},"description":"Only sources used in this recommendation."},
           "evidence":{"type":"string"},"plan":{"type":"string"},"outcome":{"type":"string"},
           "nextRead":{"type":"array","items":{"type":"object"}},"nextObservationSeconds":{"type":"number","minimum":0}
         },"required":["message"],"additionalProperties":false}}}
@@ -84,12 +108,17 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     }
 
     /// <summary>只执行上一次明确要求的预读。</summary>
-    public void Prefetch(List<object> content) => _history?.Prefetch(input.Prefetch ?? [], content);
+    public void Prefetch(List<object> content)
+    {
+        Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
+            decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId });
+        _history?.Prefetch(input.Prefetch ?? [], content);
+    }
 
     /// <summary>允许模型自行决定下一次唤醒时间和预读。</summary>
     private sealed record Report(string? Message, string? State, string? Objective, string? Evidence,
         string? Plan, string? Expected, string? Outcome, bool? Replan, HistoryRead[]? NextRead,
-        double? NextObservationSeconds, TaskUpdate? TaskUpdate);
+        double? NextObservationSeconds, TaskUpdate? TaskUpdate, int[]? SourceIds);
 
     /// <summary>只有 send_to_lumine 产生可交接消息，普通 JSON 中出现 message 或 hint 也不会发送。</summary>
     public Assessment Finish(JsonObject data, bool send = false)
@@ -101,10 +130,14 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             throw new ArgumentException("Invalid in-game message");
         var state = value.State is "blocked" or "complete" or "progress" or "waiting" ? value.State : "unknown";
         var outcome = value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
+        var update = value.TaskUpdate is { Task: not null } change && !string.IsNullOrWhiteSpace(change.Reason) ? change : null;
+        var adopted = value.SourceIds?.Where(id => id > 0 && id <= _sources.Count).Distinct().ToArray();
+        Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
+            taskUpdate = update, sourceIds = adopted, value.Expected, value.NextObservationSeconds });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds,
-            value.TaskUpdate is { Task: not null } update && !string.IsNullOrWhiteSpace(update.Reason) ? update : null);
+            update, _turn);
     }
 
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>
@@ -122,6 +155,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         }).ToArray();
         messages.Add(new { role = "assistant", content = "", tool_calls = requests });
         var images = new List<object>();
+        var reviewedCalls = _webCalls;
         foreach (var call in requests)
         {
             token.ThrowIfCancellationRequested();
@@ -134,19 +168,43 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                     if (requests.Length == 1) return Finish(args, true);
                     content = "Not sent. Review the tool results and call send_to_lumine separately if desired.";
                 }
-                else content = await InvokeAsync(call.function.name, args, images, token).ConfigureAwait(false);
+                else
+                {
+                    content = await InvokeAsync(call.function.name, args, images, token).ConfigureAwait(false);
+                    if (call.function.name == "current_frame") reviewedCalls = _webCalls;
+                }
             }
             catch (Exception ex) when (!token.IsCancellationRequested && ex is JsonException or
                 ArgumentException or InvalidOperationException or HttpRequestException or NotSupportedException or TaskCanceledException)
             {
+                Log("tool_error", new { tool = call.function.name, error = ex.GetType().Name, status = (ex as HttpRequestException)?.StatusCode });
                 content = "Tool failed. Check the arguments or provider availability. No message was sent.";
             }
             token.ThrowIfCancellationRequested();
             messages.Add(new { role = "tool", tool_call_id = call.id, content });
         }
 
+        if (reviewedCalls != _webCalls && input.Refresh is not null)
+            await RefreshAsync(images, token).ConfigureAwait(false);
         if (images.Count > 0) messages.Add(new { role = "user", content = images });
         return null;
+    }
+
+    /// <summary>搜索和读页期间游戏持续进行。复用新帧并提供期间的决策，交由模型核对提示与进展。</summary>
+    private async Task<string> RefreshAsync(List<object> images, CancellationToken token)
+    {
+        var view = await input.Refresh!(token).ConfigureAwait(false);
+        var count = view.History.Index.Decisions.Count - _seen;
+        var delta = count > 0 ? view.History.Read(new("decisions", count)).Decisions : [];
+        _frame = view.FrameId;
+        _priorReads += _history?.Reads ?? 0;
+        _history = new(view.History);
+        Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id) });
+        var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
+            newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
+        images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
+        images.Add(HistoryTools.Image(view.Jpeg));
+        return JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index }, Json);
     }
 
     /// <summary>只将公开检索参数或已存结果传给外部服务，所有工具结果回到当前对话。</summary>
@@ -155,36 +213,62 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         switch (name)
         {
             case "read_history":
-                return _history!.Read(args.Deserialize<HistoryRead>(Json) ?? throw new JsonException(), images);
+                var range = args.Deserialize<HistoryRead>(Json) ?? throw new JsonException();
+                var previous = _history!.Reads;
+                var page = _history.Read(range, images);
+                Log("read_history", new { request = range, success = _history.Reads > previous });
+                return page;
             case "current_frame":
-                var view = await input.Refresh!(token).ConfigureAwait(false);
-                _priorReads += _history?.Reads ?? 0;
-                _history = new(view.History);
-                images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}:" });
-                images.Add(HistoryTools.Image(view.Jpeg));
-                return JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index }, Json);
+                return await RefreshAsync(images, token).ConfigureAwait(false);
             case "web_search":
                 var request = args.Deserialize<GuideRequest>(Json) ?? throw new JsonException();
-                if (!GuideSearch.IsPublicQuery(request)) return "Only public game search terms and positive counts are accepted.";
+                var step = args["stepText"]?.GetValue<string>()?.Trim();
+                if (!GuideSearch.IsPublicQuery(request) || (!string.IsNullOrEmpty(step) && !GuideSearch.IsPublicQuery(new(step))))
+                {
+                    Log("rejected", new { tool = name });
+                    return "Only public game search terms and positive counts are accepted.";
+                }
                 _webCalls++;
+                Log("web_search", new { call = _webCalls, request, stepText = step });
                 var hits = await input.Search!.FindAsync(settings, request, token).ConfigureAwait(false);
                 var start = _sources.Count;
                 _sources.AddRange(hits);
-                return JsonSerializer.Serialize(new
+                List<int>? matchingSourceIds = null;
+                if (!string.IsNullOrEmpty(step))
                 {
+                    matchingSourceIds = [];
+                    for (var i = start; i < _sources.Count; i++)
+                    {
+                        _stepText.Add(i + 1, step);
+                        if (_sources[i].Title.Contains(step, StringComparison.OrdinalIgnoreCase) ||
+                            _sources[i].Snippet.Contains(step, StringComparison.OrdinalIgnoreCase)) matchingSourceIds.Add(i + 1);
+                    }
+                }
+                var results = new
+                {
+                    stepText = step, matchingSourceIds,
                     returned = hits.Length,
                     results = hits.Select((s, index) => new { sourceId = start + index + 1, s.Title, s.Url, s.Snippet, s.Via, fetchable = s.Via == "FreeResearch" }),
-                }, Json);
+                };
+                Log("search_results", new { call = _webCalls, matchingSourceIds, results.returned, results.results });
+                return JsonSerializer.Serialize(results, Json);
             case "web_fetch":
                 var sourceId = args["sourceId"]?.GetValue<int>() ?? 0;
-                if (sourceId <= 0 || sourceId > _sources.Count) return "Unknown sourceId. Use a result from this turn.";
-                if (_sources[sourceId - 1].Via != "FreeResearch") return "Page reading is not available for this provider.";
+                if (sourceId <= 0 || sourceId > _sources.Count || _sources[sourceId - 1].Via != "FreeResearch")
+                {
+                    Log("rejected", new { tool = name, sourceId });
+                    return "Use a fetchable sourceId from this turn.";
+                }
                 var offset = args["offset"]?.GetValue<int>() ?? 0;
                 var length = args["maxCharacters"]?.GetValue<int>();
                 _webCalls++;
+                Log("web_fetch", new { call = _webCalls, sourceId, _sources[sourceId - 1].Url, offset, length });
                 var body = await input.Search!.FetchAsync(settings, _sources[sourceId - 1], offset, length, token)
                     .ConfigureAwait(false);
-                return JsonSerializer.Serialize(new { sourceId, offset, body }, Json);
+                var label = _stepText.GetValueOrDefault(sourceId);
+                bool? containsStep = label is null ? null : body.Contains(label, StringComparison.OrdinalIgnoreCase);
+                Log("page_read", new { call = _webCalls, sourceId, offset, characters = body.Length, containsStep });
+                return JsonSerializer.Serialize(new { sourceId, offset, stepText = label, containsStep, body }, Json);
             default:
                 throw new JsonException("Unknown tool");
         }

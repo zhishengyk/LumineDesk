@@ -99,6 +99,7 @@ public sealed class InferenceStep
                 {
                     _supervisor?.Acknowledge(hint);
                     record["advisor_hint_sent"] = true;
+                    if (hint.TurnId is not null) record["advisor_turn_id"] = hint.TurnId;
                     record["advisor_replan_requested"] = hint.Replan;
                 }
             }

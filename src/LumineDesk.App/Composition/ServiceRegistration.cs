@@ -44,6 +44,7 @@ public static class ServiceRegistration
         services.AddSingleton<IPromptRepository>(new PromptRepository(paths.BuiltInPrompts, paths.UserPrompts));
         services.AddSingleton<IModelServerFactory, ModelServerFactory>();
         services.AddSingleton<AdvisorHttp>();
+        services.AddSingleton(new AdvisorTrace(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Tools")));
         services.AddSingleton<IAdvisorModel, AdvisorModel>();
         services.AddSingleton<IGuideSearch, GuideSearch>();
         services.AddSingleton<ITaskMemory>(new TaskMemory(System.IO.Path.Combine(paths.UserDirectory, "Supervisor")));

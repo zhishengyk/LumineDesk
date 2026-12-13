@@ -16,10 +16,11 @@ public interface IAdvisorModel
 public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdvisorHistory? History = null,
     HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, IGuideSearch? Search = null,
     Func<CancellationToken, Task<AdvisorView>>? Refresh = null, bool CanAppend = true, bool CanReplan = true,
-    string TrackedTask = "");
+    string TrackedTask = "", string Prerequisite = "", DecisionRecord[]? NewDecisions = null,
+    ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null);
 
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
-public sealed record TaskUpdate(string Task, string Reason);
+public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);
 
 /// <summary>模型主动更新的画面和同一时刻的历史目录。</summary>
 public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHistory History);
@@ -28,15 +29,15 @@ public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHi
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,
     string Hint, string Expected, string Outcome, HistoryRead[]? NextRead = null, int ReadCount = 0,
     bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null,
-    TaskUpdate? TaskUpdate = null);
+    TaskUpdate? TaskUpdate = null, string? TurnId = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
     string Expected, string Outcome, string State, double At = 0, int? FrameId = null, string? Run = null,
-    TaskUpdate? TaskUpdate = null);
+    TaskUpdate? TaskUpdate = null, string? TurnId = null);
 
 /// <summary>待附加到本轮图像之后的单次提示。</summary>
-public sealed record AdvisorHint(string Text, bool Replan);
+public sealed record AdvisorHint(string Text, bool Replan, string? TurnId = null);
 
 /// <summary>搜索服务提供的链接与摘要。</summary>
 public sealed record GuideSource(string Title, string Url, string Snippet, string Via = "");

@@ -184,30 +184,35 @@ internal sealed class SupervisorWorker
         if (sent is not null)
         {
             history.Add(new(sent.Objective, "", "", sent.Hint.Text, sent.Expected, "pending", "attempt",
-                sent.Frame.At, sent.Frame.Id, History.Run));
+                sent.Frame.At, sent.Frame.Id, History.Run, TurnId: sent.Hint.TurnId));
             Persist(history.Count, history[^1], token);
         }
 
+        var snapshot = History.Snapshot(history, frame.Id);
         // 更新当前图时同步刷新历史和建议的参考签名，旧画面不再参与场景比较。
         async Task<AdvisorView> Refresh(CancellationToken cancel)
         {
             Volatile.Write(ref _sampleRequested, 1);
             frame = await _frames.Reader.ReadAsync(cancel).ConfigureAwait(false);
-            return new(frame.Jpeg, frame.Id, frame.At, History.Snapshot(history, frame.Id));
+            snapshot = History.Snapshot(history, frame.Id);
+            return new(frame.Jpeg, frame.Id, frame.At, snapshot);
         }
 
-        var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, History.Snapshot(history, frame.Id),
+        var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, snapshot,
             _prefetch, frame.Id, frame.At, _settings.SearchEnabled ? _context.Search : null, Refresh,
-            _context.CanAppend, _context.CanReplan, History.Track(null, token));
+            _context.CanAppend, _context.CanReplan, History.Track(null, token), History.Prerequisite,
+            History.Unread(snapshot),
+            history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
+            history.FindLast(n => n.Run == History.Run && n.State == "attempt"));
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
-        var trackedTask = History.Track(result.TaskUpdate, token);
+        var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count);
         _prefetch = result.NextRead;
         var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";
         Interlocked.Exchange(ref _pending, null);
         if (_context.CanAppend && !string.IsNullOrWhiteSpace(result.Hint))
         {
-            var hint = new AdvisorHint(result.Hint, _context.CanReplan && result.Replan);
+            var hint = new AdvisorHint(result.Hint, _context.CanReplan && result.Replan, result.TurnId);
             Interlocked.Exchange(ref _pending, new Ticket(hint, frame, result.Objective, result.Expected));
         }
 
@@ -245,7 +250,7 @@ internal sealed class SupervisorWorker
         }
 
         history.Add(new(result.Objective, result.Evidence, result.Plan, "", "", result.Outcome, phase, at, frame, run,
-            result.TaskUpdate));
+            result.TaskUpdate, result.TurnId));
         return updated;
     }
 }
