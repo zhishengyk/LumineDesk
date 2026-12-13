@@ -10,6 +10,21 @@ namespace LumineDesk.Infrastructure.Tests.ModelServer;
 /// <summary>所有网络和插件均由内存替身接管。</summary>
 public sealed class GuideToolTests
 {
+    /// <summary>页面开头大量标签不能挤掉正文。只从最终显示文字切片，纯文本不经 HTML 处理。</summary>
+    [Fact]
+    public void LongHtmlIsPagedAfterTextExtraction()
+    {
+        var html = "<html><head><title>old</title></head><body><div data-name='a>b' class='" +
+            new string('x', 90000) + "'><svg><title>ignore</title></svg>" +
+            "<p>步骤<b>一</b>&amp;二</p><script>ignore</script><p>继续</p></div></body></html>";
+        Assert.Equal("步骤一&二\n继续", PageText.Read(html, true, 0, null));
+        Assert.Equal("一&二", PageText.Read(html, true, 2, 3));
+        Assert.Equal("继续", PageText.Read(html, true, 6, int.MaxValue));
+        Assert.Empty(PageText.Read(html, true, int.MaxValue, null));
+        Assert.Equal("A <B> &amp;", PageText.Read("A <B> &amp;", false, 0, null));
+        Assert.Throws<InvalidOperationException>(() => PageText.Read("<html><body></body></html>", true, 0, null));
+    }
+
     /// <summary>公开的测试配置。</summary>
     private readonly SupervisorSettings _settings = new()
     {

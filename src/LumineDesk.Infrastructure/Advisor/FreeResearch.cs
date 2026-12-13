@@ -26,11 +26,23 @@ internal sealed class FreeResearch : IFreeResearch
         const task = JSON.parse(readFileSync(0, 'utf8'));
         const write = data => process.stdout.write(JSON.stringify(data) + '\n', () => process.exit(0));
         if (task.url) {
-          const args = { url: task.url };
-          if (task.length != null) args.max_chars = task.offset + task.length;
-          else if (task.offset) args.max_chars = Number.MAX_SAFE_INTEGER;
-          const result = await api.fetchWeb(args);
-          write(result.slice(task.offset, task.length == null ? undefined : task.offset + task.length));
+          const provider = await import(new URL('./fetch_provider.js', pathToFileURL(process.argv[1])).href)
+            .catch(e => { if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; });
+          if (provider?.createFetchProvider) {
+            const client = provider.createFetchProvider({
+              resolveApiKey: async () => undefined,
+              logger: { warn: () => {} },
+              acceptLanguage: () => 'zh-CN,zh;q=0.9,en;q=0.8',
+              browserEnabled: () => false
+            });
+            const result = await client.fetch({ url: task.url }, undefined);
+            if (result.statusCode < 200 || result.statusCode >= 300) throw new Error('Unreadable page');
+            write({ html: result.body.kind === 'html', text: result.body.content });
+          } else {
+            const raw = await api.fetchWeb({ url: task.url, max_chars: Number.MAX_SAFE_INTEGER });
+            const text = raw.replace(/^URL: [^\n]+\nStatus: [^\n]+\n\n/, '');
+            write({ html: /<(?:!doctype html|html|body|article)\b/i.test(text), text });
+          }
         } else {
           const sources = new Map();
           const add = hit => {
@@ -66,8 +78,15 @@ internal sealed class FreeResearch : IFreeResearch
         CallAsync<GuideSource[]>(new { request.Query, request.Count, request.Depth, request.Objective }, token);
 
     /// <inheritdoc />
-    public Task<string> FetchAsync(string url, int offset, int? length, CancellationToken token) =>
-        CallAsync<string>(new { url, offset, length }, token);
+    public async Task<string> FetchAsync(string url, int offset, int? length, CancellationToken token)
+    {
+        var page = await CallAsync<Document>(new { url }, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return PageText.Read(page.Text, page.Html, offset, length);
+    }
+
+    /// <summary>插件已完成公开地址检查和文本解码，保留内容类型以免误处理纯文本。</summary>
+    private sealed record Document(bool Html, string Text);
 
     /// <summary>只使用已安装的插件，不在线下载或向子进程继承网关密钥、开发环境参数与浏览器授权。</summary>
     private static async Task<T> CallAsync<T>(object data, CancellationToken token)
