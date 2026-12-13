@@ -47,10 +47,39 @@ public sealed class AdvisorApiTests
             return request.Kind switch
             {
                 "frames" => new("frames", null, [], Frames: [new(21, 8, [9, 8, 7])]),
+                "interactions" => new("interactions", 20, [], Frames: [new(20, 7, [8]), new(21, 8, [9])],
+                    Interactions: [new(20, "x", 7.1, 7.3, 20, 21)]),
                 "decisions" => new("decisions", null, [], Decisions: [new(21, 8, "older decision", "executed")]),
                 _ => new("actions", 44, [], Actions: [new(44, 5, 6, [new(20, -7, 3, ["a"])])]),
             };
         }
+    }
+
+    /// <summary>按键查询仅发送所选历史帧，图片字节不写入工具的文字响应。</summary>
+    [Fact]
+    public async Task InteractionToolShowsImagesAlongsideTheCorrespondingAction()
+    {
+        var history = new History();
+        var tools = new AdvisorTools(_options, new("game", "goal", [7], history));
+        Assert.Contains("interactions", JsonSerializer.Serialize(tools.Schemas()));
+        var query = new HistoryRead("interactions", 1, Key: "x", AfterSeconds: .5);
+        var calls = new JsonArray(new JsonObject
+        {
+            ["id"] = "example", ["function"] = new JsonObject
+            {
+                ["name"] = "read_history", ["arguments"] = JsonSerializer.Serialize(query, JsonSerializerOptions.Web),
+            },
+        });
+        var messages = new List<object>();
+        await tools.RespondAsync(calls, messages, default);
+        Assert.Equal(query, Assert.Single(history.Calls));
+        var reply = JsonNode.Parse(JsonSerializer.Serialize(messages))!;
+        var body = JsonNode.Parse(reply[1]!["content"]!.GetValue<string>())!;
+        Assert.Equal(21, body["interactions"]![0]!["afterFrameId"]!.GetValue<int>());
+        Assert.Equal(20, body["nextBefore"]!.GetValue<int>());
+        Assert.DoesNotContain("base64", body.ToJsonString());
+        Assert.DoesNotContain("jpeg", body.ToJsonString());
+        Assert.Equal(2, reply[2]!["content"]!.AsArray().Count(p => p!["type"]!.ToString() == "image_url"));
     }
 
     /// <summary>无调用时不传历史；模型自主选取多类记录，历史图片与当前图独立且不重复编码。</summary>

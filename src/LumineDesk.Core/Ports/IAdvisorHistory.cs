@@ -16,7 +16,8 @@ public interface IAdvisorHistory
 }
 
 /// <summary>按条数、排他上界或一组确切编号读取；由观察模型指定。</summary>
-public sealed record HistoryRead(string Kind, int Count, int? Before = null, int[]? Ids = null);
+public sealed record HistoryRead(string Kind, int Count, int? Before = null, int[]? Ids = null,
+    string? Key = null, double? AfterSeconds = null);
 
 /// <summary>同一次运行中，帧、动作和决策共用编号。观察跨运行独立编号。</summary>
 public sealed record HistoryIndex(string Run, HistoryRange Actions, HistoryRange Decisions,
@@ -43,6 +44,11 @@ public sealed record ObservationRecord(int Id, ProgressNote Note);
 /// <summary>历史图片只作为多模态输入发送，严禁写入摘要或重复序列化进文本。</summary>
 public sealed record HistoryFrame(int Id, double At, byte[] Jpeg);
 
+/// <summary>一次模型输入的触发帧和可用的后续对照帧。缺图时编号为空，不据此推测游戏结果。</summary>
+public sealed record InteractionView(int ActionId, string Key, double StartedAt, double? FinishedAt,
+    int? BeforeFrameId, int? AfterFrameId);
+
 /// <summary>只填充请求的表。编号未命中时返回空页和缺失列表。</summary>
 public sealed record HistoryPage(string Kind, int? NextBefore, int[] Missing, ExecutedBatch[]? Actions = null,
-    DecisionRecord[]? Decisions = null, ObservationRecord[]? Observations = null, HistoryFrame[]? Frames = null);
+    DecisionRecord[]? Decisions = null, ObservationRecord[]? Observations = null, HistoryFrame[]? Frames = null,
+    InteractionView[]? Interactions = null);

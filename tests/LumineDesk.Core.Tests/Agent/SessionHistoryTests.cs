@@ -193,6 +193,80 @@ public sealed class SessionHistoryTests
         Assert.Empty(new SessionHistory().Snapshot([], 8).Read(new("actions", 8)).Actions!);
     }
 
+    /// <summary>查询同局已执行的交互。按批次结束时间找后图，支持翻页、精确编号和冻结后的新增动作隔离。</summary>
+    [Fact]
+    public void InteractionPagesPairActualActionsWithTheirEffects()
+    {
+        var history = new SessionHistory(100);
+        for (var id = 1; id <= 6; id++) Add(history, id, id == 3 ? "discarded" : "executed");
+        var view = history.Snapshot([], 6);
+        Add(history, 7);
+        var query = new HistoryRead("interactions", 2, Key: " F ", AfterSeconds: .8);
+        var first = view.Read(query);
+        Assert.Equal([6, 5], first.Interactions!.Select(i => i.ActionId));
+        Assert.Null(first.Interactions![0].BeforeFrameId);
+        Assert.Null(first.Interactions[1].AfterFrameId);
+        Assert.Equal(5, first.NextBefore);
+        var more = view.Read(query with { Before = first.NextBefore });
+        Assert.Equal([4, 2], more.Interactions!.Select(i => i.ActionId));
+        Assert.Equal(4, more.Interactions![1].AfterFrameId);
+        Assert.Equal(2, more.Interactions[1].BeforeFrameId);
+        Assert.Equal([4, 2], more.Frames!.Select(f => f.Id));
+        var direct = view.Read(new("interactions", 3, Ids: [7, 3, 1], Key: "mouse1"));
+        Assert.Equal([7, 3], direct.Missing);
+        Assert.Equal(2, Assert.Single(direct.Interactions!).AfterFrameId);
+        Assert.Empty(view.Read(query with { Key = "not-pressed" }).Interactions!);
+        Assert.Throws<ArgumentException>(() => view.Read(query with { Key = null }));
+        Assert.Throws<ArgumentException>(() => view.Read(query with { AfterSeconds = -1 }));
+        Assert.Throws<ArgumentException>(() => view.Read(query with { AfterSeconds = double.NaN }));
+    }
+
+    /// <summary>真实切片覆盖计划，长按续接不重复计数，释放后再按会生成新记录。暂停前后不拼接。</summary>
+    [Fact]
+    public void InteractionHistoryDistinguishesHoldsAndDoesNotCrossPauses()
+    {
+        var history = new SessionHistory(100);
+        for (var i = 0; i < 5; i++)
+        {
+            var at = i == 4 ? 20d : i;
+            history.Capture(i, at, [(byte)i]);
+            history.Started(i, [new ActionSlice(0, 0, 0, ["planned"])]);
+            history.Commit(new JsonObject
+            {
+                ["observation_index"] = i, ["action_status"] = "executed",
+                ["action_started_at_unix"] = at + .1, ["action_finished_at_unix"] = at + .4,
+                ["action_retained_keys"] = i == 1 ? new JsonArray() : new JsonArray("w"),
+                ["action_continuity"] = new JsonObject
+                {
+                    ["executed_frames"] = JsonNode.Parse(i == 3
+                        ? """[[[0,0,0],["w"]],[[0,0,0],[]],[[0,0,0],["w"]]]"""
+                        : """[[[0,0,0],["w"]]]"""),
+                },
+            });
+        }
+        var snapshot = history.Snapshot([], 6);
+        Assert.Empty(snapshot.Read(new("interactions", 10, Key: "planned")).Interactions!);
+        var pressed = snapshot.Read(new("interactions", 10, Key: "w"));
+        Assert.Equal([4, 3, 1], pressed.Interactions!.Select(e => e.ActionId));
+        Assert.Null(pressed.Interactions![0].AfterFrameId);
+        Assert.Equal(4, pressed.Interactions[1].AfterFrameId);
+        Assert.Equal(2, pressed.Interactions[2].AfterFrameId);
+    }
+
+    /// <summary>被淘汰的操作图仍有动作编号，不得用当前滚动缓存的第一张图冒充。</summary>
+    [Fact]
+    public void InteractionWithEvictedFrameReportsMissingImages()
+    {
+        var history = new SessionHistory(2);
+        for (var id = 1; id <= 5; id++) Add(history, id);
+        var page = history.Snapshot([], 6).Read(new("interactions", 1, Ids: [1], Key: "f"));
+        var row = Assert.Single(page.Interactions!);
+        Assert.Equal(1, row.ActionId);
+        Assert.Null(row.BeforeFrameId);
+        Assert.Null(row.AfterFrameId);
+        Assert.Empty(page.Frames!);
+    }
+
     /// <summary>口头声称的操作、未执行的切片和中断都不能伪造按键记录。</summary>
     [Fact]
     public void KeyIndexOnlyReportsCommittedInput()
@@ -210,6 +284,7 @@ public sealed class SessionHistoryTests
         Assert.Equal(3, keys["w"]);
         Assert.Equal(3, keys["a"]);
         Assert.False(keys.ContainsKey("f"));
+        Assert.Single(history.Snapshot([], 4).Read(new("interactions", 1, Key: "a")).Interactions!);
         Assert.Empty(new SessionHistory().Snapshot([], 1).Index.LastExecutedKeyFrame!);
     }
 

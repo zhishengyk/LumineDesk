@@ -264,6 +264,76 @@ internal sealed class SessionHistory(long? imageBudget = null)
             return changes.ToArray();
         }
 
+        /// <summary>只在助手请求时扫描已执行的输入。切片间和批次间真正保留的长按不重复算作新的交互。</summary>
+        private ExecutedBatch[] KeyPresses(string key)
+        {
+            List<ExecutedBatch> actions;
+            lock (owner._gate) actions = owner._actions.GetRange(0, index.Actions.Count);
+            var presses = new List<ExecutedBatch>();
+            var retained = false;
+            var previous = 0;
+            foreach (var batch in actions)
+            {
+                var down = retained && previous + 1 == batch.Id;
+                var pressed = false;
+                foreach (var slice in batch.Slices)
+                {
+                    var held = slice.Keys.Contains(key, StringComparer.OrdinalIgnoreCase);
+                    if (held && !down) pressed = true;
+                    down = held;
+                }
+                if (pressed || (!down && batch.ExtensionMs > 0 &&
+                    batch.ExtendedKeys?.Contains(key, StringComparer.OrdinalIgnoreCase) == true))
+                    presses.Add(batch);
+                retained = batch.RetainedKeys?.Contains(key, StringComparer.OrdinalIgnoreCase) == true;
+                previous = batch.Id;
+            }
+            return presses.ToArray();
+        }
+
+        /// <summary>从本轮快照解出前后帧。原图已被淘汰、动作未结束或尚无连续后图时保留空值。</summary>
+        private HistoryPage Interactions(ExecutedBatch[] rows, string key, double delay, int? next, int[] missing)
+        {
+            var pictures = new Dictionary<int, HistoryFrame>();
+            var pairs = new List<InteractionView>();
+            var positions = new Dictionary<int, int>();
+            var ends = new int[frames.Length];
+            // 用连续索引的终点约束二分查找，不能从旧任务起点跳到滚动缓存或跨过接管暂停。
+            for (var i = frames.Length - 1; i >= 0; i--)
+            {
+                positions[frames[i].Id] = i;
+                ends[i] = i + 1 < frames.Length && frames[i + 1].Id == frames[i].Id + 1 &&
+                    frames[i + 1].At - frames[i].At is > 0 and <= 1 ? ends[i + 1] : i;
+            }
+            foreach (var row in rows)
+            {
+                int? first = null, last = null;
+                if (positions.TryGetValue(row.Id, out var start))
+                {
+                    first = row.Id;
+                    pictures[row.Id] = frames[start];
+                    if (row.End is { } end && end >= row.At)
+                    {
+                        var lo = start + 1;
+                        var hi = ends[start] + 1;
+                        while (lo < hi)
+                        {
+                            var mid = lo + (hi - lo) / 2;
+                            if (frames[mid].At < end + delay) lo = mid + 1;
+                            else hi = mid;
+                        }
+                        if (lo <= ends[start])
+                        {
+                            last = frames[lo].Id;
+                            pictures[frames[lo].Id] = frames[lo];
+                        }
+                    }
+                }
+                pairs.Add(new(row.Id, key, row.At, row.End, first, last));
+            }
+            return new("interactions", next, missing, Frames: pictures.Values.ToArray(), Interactions: pairs.ToArray());
+        }
+
         /// <inheritdoc />
         public HistoryPage Read(HistoryRead request)
         {
@@ -271,6 +341,16 @@ internal sealed class SessionHistory(long? imageBudget = null)
             var size = request.Count;
             if (size < 1 || request.Before is <= 0)
                 throw new ArgumentException("Invalid range");
+            if (kind == "interactions")
+            {
+                var key = request.Key?.Trim();
+                var delay = request.AfterSeconds ?? 0;
+                if (string.IsNullOrEmpty(key) || !double.IsFinite(delay) || delay < 0)
+                    throw new ArgumentException("Expected a key and a non-negative delay.");
+                var events = KeyPresses(key);
+                return Page(events.Length, i => events[i], e => e.Id,
+                    (rows, next, missing) => Interactions(rows, key, delay, next, missing));
+            }
             if (kind == "task_changes")
             {
                 var changes = TaskChanges();

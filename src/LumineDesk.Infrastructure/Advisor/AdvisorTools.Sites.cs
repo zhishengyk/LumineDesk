@@ -60,8 +60,8 @@ internal sealed partial class AdvisorTools
             var figures = passages.Any(p => p.Figures is { Count: > 0 })
                 ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
-                "\n以当前画面核实推进条件，区分历史推测和当前可见的任务提示。" + figures +
-                "重复受阻时用 site_search 的 topic 查具体障碍。用 read_history 核对操作时画面，纠偏时说明区分相似选项的标志。";
+                "\n以实际落点或界面变化核实进展，画面重叠不代表到达。" + figures +
+                "重复受阻可用 site_search 的 topic 查具体障碍，用 read_history(kind=interactions,key,count,afterSeconds) 对比操作前后，区分相似选项。";
         }
     }
 
