@@ -29,7 +29,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
 
     /// <summary>定向站点模式只描述可用接口，不依赖特定游戏的目标或按键。</summary>
     private const string SiteInstructions = """
-        任务变化或受阻时优先用 site_search，stepText 抄当前任务原文，query 可给任务名。BWIKI 查任务系列，米游社查具体操作。用 site_read 查本轮正文和配图，按画面核对后再建议。
+        换步或受阻时优先用 site_search。stepText 抄当前步骤，query 填画面确认的任务名，不清楚就省略。同名步骤对照任务栏核实系列。用 site_read 查本轮正文和配图。
         """;
 
     /// <summary>只向已启用搜索的助手说明检索和引用。</summary>
@@ -87,6 +87,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
             history = input.History?.Index,
             searchProvider = tools.CanSearch ? options.Provider.ToString() : null,
             lastStepSearch = tools.CanSearch ? input.LastStepSearch : null,
+            previousSiteMatch = tools.CanSearch && tools.IsCommunity ? input.PreviousSiteMatch : null,
         }, AdvisorTools.Json);
         var content = new List<object> { new { type = "text", text } };
         tools.Prefetch(content);

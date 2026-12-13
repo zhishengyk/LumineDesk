@@ -48,6 +48,9 @@ internal sealed class SupervisorWorker
     /// <summary>本步真实的检索收据，只在该工作者内提供。</summary>
     private GuideLookup? _lastStepSearch;
 
+    /// <summary>仅当前工作者记住上次联查的候选，用于区分不同任务中相同的步骤文字。</summary>
+    private SiteMatch? _previousSiteMatch;
+
     /// <summary>模型为当前步骤留下的现场记录。仅在观察线程读写，不作为建议或持久化历史。</summary>
     private string? _stepMemory;
 
@@ -270,7 +273,7 @@ internal sealed class SupervisorWorker
             history.FindLast(n => n.Run == History.Run && n.State == "attempt" && n.Outcome == "failed"),
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
-            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep);
+            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
@@ -286,6 +289,7 @@ internal sealed class SupervisorWorker
             _stepMemory = string.IsNullOrWhiteSpace(memory) ? null : memory.Trim();
         if (trackedTask.Length == 0 || result.State == "complete") _stepMemory = null;
         _lastStepSearch = result.Lookup ?? (trackedTask == input.TrackedTask ? _lastStepSearch : null);
+        _previousSiteMatch = result.State == "complete" ? null : result.Lookup?.Match ?? _previousSiteMatch;
         _guideReference = result.State == "complete" || result.TaskUpdate is { Task: var task } && string.IsNullOrWhiteSpace(task)
             ? null : result.GuideReference;
         var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";

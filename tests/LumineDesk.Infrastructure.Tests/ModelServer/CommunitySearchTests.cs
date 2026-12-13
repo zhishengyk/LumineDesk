@@ -127,6 +127,80 @@ public sealed class CommunitySearchTests
         Assert.Equal(3, result.Articles.Length);
     }
 
+    /// <summary>同名步骤按任务名或前次系列排序。没有当前步骤的旧词条不借上次排序占优。</summary>
+    [Theory]
+    [InlineData("上一步", "新城", "previousSeries")]
+    [InlineData(null, "新城", "previousSeries")]
+    [InlineData("旧城", "旧城", "questTitle")]
+    public async Task PriorSeriesOnlyBreaksTiesBetweenCurrentMatches(string? query, string page, string basis)
+    {
+        var handler = Responses();
+        handler.Json(Wiki, """
+            {"query":{"search":[{"title":"起点","snippet":"短篇 上一步"},
+            {"title":"旧城","snippet":"长篇 查看石门"},{"title":"新城","snippet":"短篇 查看石门"}]}}
+            """, configure: _ => handler.Json(Wiki, """{"parse":{"text":"<p>查看石门</p>"}}"""));
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http),
+            PreviousSiteMatch: new("起点", "短篇", "stepText", 1));
+        var tools = new AdvisorTools(_settings, input);
+        var messages = new List<object>();
+        await tools.RespondAsync(Tool("site_search", new { stepText = "查看石门", query }), messages, default);
+        var reply = JsonNode.Parse(JsonSerializer.Serialize(messages.Last()))!["content"]!.GetValue<string>();
+        var result = JsonNode.Parse(reply)!;
+        Assert.Equal(page, result["wikiTitle"]!.GetValue<string>());
+        Assert.Equal(basis, result["basis"]!.GetValue<string>());
+        Assert.Equal(2, result["stepCandidates"]!.GetValue<int>());
+        Assert.NotNull(result["review"]);
+        Assert.Contains("page=" + page, Uri.UnescapeDataString(handler.Requests[1].Uri.Query));
+        Assert.Equal(3, handler.Requests.Count);
+        var lookup = tools.Finish(new JsonObject()).Lookup!;
+        Assert.Equal(new SiteMatch(page, null, basis, 2), lookup.Match);
+        Assert.DoesNotContain(basis, JsonSerializer.Serialize(lookup));
+    }
+
+    /// <summary>命中上次词条时无需再推测系列，显式查单站时不套用同局标题。</summary>
+    [Fact]
+    public async Task ExplicitSiteDoesNotInheritRanking()
+    {
+        const string items = """
+            {"query":{"search":[{"title":"甲","snippet":"查看石门"},{"title":"乙","snippet":"查看石门"}]}}
+            """;
+        var handler = Responses().Json(Wiki, items);
+        using var http = new AdvisorHttp(handler);
+        var search = new GuideSearch(http);
+        var request = new SiteQuery(StepText: "查看石门", Previous: new("乙", "短篇", "stepText", 1));
+        var direct = await search.QuerySitesAsync(_settings, request with { Site = "bwiki" }, default);
+        Assert.Equal("甲", direct.Articles[0].Source.Title);
+        Assert.Single(handler.Requests);
+        handler.Json(Wiki, items, configure: _ => handler.Json(Wiki, """{"parse":{"text":"<p>正文</p>"}}"""));
+        var linked = await search.QuerySitesAsync(_settings, request, default);
+        Assert.Equal("乙", linked.Match!.Title);
+        Assert.Equal("previousTitle", linked.Match.Basis);
+    }
+
+    /// <summary>还原不同标点或错字处的原文，数字不同的步骤不能通过错字匹配。</summary>
+    [Theory]
+    [InlineData("前往「钟楼」", "1、前往钟楼", true)]
+    [InlineData("前往任意村寨的石门", "3、前往任意村落的石门", true)]
+    [InlineData("前往任意村寨的石门", "3、前往任意村寨的石门", false)]
+    [InlineData("按顺序激活2个机关", "3、按顺序激活3个机关", false)]
+    [InlineData("前往任意村寨的石门", "3、前往荒废村落的石门", false)]
+    public void RelatedLinesKeepTheirOriginalWording(string label, string line, bool similar)
+    {
+        var content = JsonSerializer.Serialize(new[] { new { insert = line + "\n走左边\n4、完成" } });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "7", subject = "路线", content = "导语", structured_content = content } });
+        var article = ForumArticle.Parse(hit, label, (_, _) => null)!;
+        Assert.Equal(similar ? line : null, article.RelatedLine);
+        if (similar || line.Contains(label))
+        {
+            Assert.Contains("走左边", article.Source.Snippet);
+            Assert.DoesNotContain("完成", article.Source.Snippet);
+            Assert.Equal(!similar, article.Source.Snippet.Contains(label));
+        }
+        else Assert.Equal("导语", article.Source.Snippet);
+    }
+
     /// <summary>一个站点失败不丢弃另一个站点的检索结果，不访问网页搜索。</summary>
     [Theory]
     [InlineData(true)]

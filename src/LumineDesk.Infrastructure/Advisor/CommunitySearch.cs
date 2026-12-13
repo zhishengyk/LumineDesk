@@ -26,7 +26,7 @@ internal sealed class CommunitySearch(AdvisorHttp http)
         var wiki = options.WikiProject?.Trim() ?? "";
         var game = options.ForumGameId?.Trim() ?? "";
         var articles = new List<SiteArticle>();
-        string? series = null;
+        SiteMatch? match = null;
         var wikiStatus = site == "miyoushe" ? "skipped" : "unconfigured";
         var forumStatus = site == "bwiki" ? "skipped" : "unconfigured";
         if (site != "miyoushe" && wiki.Length > 0)
@@ -39,17 +39,16 @@ internal sealed class CommunitySearch(AdvisorHttp http)
                     var found = await WikiAsync(wiki, label, site == "auto" ? 1 : page, token).ConfigureAwait(false);
                     if (found.Length == 0 && query.Length > 0 && query != label)
                         found = await WikiAsync(wiki, query, page, token).ConfigureAwait(false);
-                    // 同名步骤可出现在多个章节，用助手给出的任务名区分，保留其余候选以供复核。
-                    if (query.Length > 0)
-                        found = found.OrderByDescending(a => query.Contains(a.Source.Title, StringComparison.OrdinalIgnoreCase))
-                            .ThenByDescending(a => a.Source.Title.Equals(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    var previous = site == "auto" ? request.Previous : null;
+                    if (found.Length > 0)
+                        match = RankWiki(found, query, step, previous);
                     articles.AddRange(found);
                     wikiStatus = found.Length == 0 ? "empty" : "ok";
                     if (site == "auto" && game.Length > 0 && found.Length > 0)
                     {
                         var first = found[0];
                         var parsed = await WikiPageAsync(wiki, first.Source.Title, token).ConfigureAwait(false);
-                        series = parsed.Series;
+                        match = match! with { Series = parsed.Series };
                         articles[0] = new(first.Source, _ => Task.FromResult(parsed.Page));
                     }
                 }
@@ -65,7 +64,7 @@ internal sealed class CommunitySearch(AdvisorHttp http)
             if (!Regex.IsMatch(game, @"\A[1-9][0-9]*\z")) forumStatus = "invalid_game";
             else
             {
-                var keyword = series ?? (query.Length > 0 ? query : label);
+                var keyword = match?.Series ?? (query.Length > 0 ? query : label);
                 try
                 {
                     var forum = await ForumAsync(game, keyword, label, page, token).ConfigureAwait(false);
@@ -79,8 +78,34 @@ internal sealed class CommunitySearch(AdvisorHttp http)
         var ranked = articles.DistinctBy(a => a.Source.Url)
             .OrderByDescending(a => a.Source.Snippet.Contains(label, StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(a => a.Source.Via == "Miyoushe" && a.Source.Snippet.Contains(label, StringComparison.OrdinalIgnoreCase))
-            .ThenByDescending(a => a.Source.Title.Contains(label, StringComparison.OrdinalIgnoreCase));
-        return new((request.Count is int n ? ranked.Take(n) : ranked).ToArray(), wikiStatus, forumStatus, series);
+            .ThenByDescending(a => a.Source.Title.Contains(label, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(a => a.RelatedLine is not null);
+        return new((request.Count is int n ? ranked.Take(n) : ranked).ToArray(), wikiStatus, forumStatus, match);
+    }
+
+    /// <summary>只重排本次实际命中的词条。助手明确指定的标题优先，同名时参考上次词条及系列。</summary>
+    private static SiteMatch RankWiki(SiteArticle[] found, string query, string step, SiteMatch? previous)
+    {
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        var candidates = found.Select(item =>
+        {
+            var source = item.Source;
+            var exactStep = step.Length > 0 &&
+                (source.Snippet.Contains(step, comparison) || source.Title.Contains(step, comparison));
+            var basis = source.Title.Equals(query, comparison) ? "questTitle" :
+                query.Contains(source.Title, comparison) && !query.Equals(step, comparison) ? "titleInQuery" :
+                !exactStep ? "searchOrder" :
+                source.Title.Equals(previous?.Title, comparison) ? "previousTitle" :
+                previous?.Series is { Length: > 0 } series && source.Snippet.Contains(series, comparison)
+                    ? "previousSeries" : "stepText";
+            return (item, exactStep, basis);
+        }).OrderByDescending(c => c.basis == "questTitle")
+          .ThenByDescending(c => c.basis == "titleInQuery")
+          .ThenByDescending(c => c.basis == "previousTitle")
+          .ThenByDescending(c => c.basis == "previousSeries")
+          .ThenByDescending(c => c.exactStep).ToArray();
+        for (var i = 0; i < candidates.Length; i++) found[i] = candidates[i].item;
+        return new(found[0].Source.Title, null, candidates[0].basis, candidates.Count(c => c.exactStep));
     }
 
     /// <summary>把上游服务错误和失效的文档限定在当前站点，用户取消时立即退出。</summary>

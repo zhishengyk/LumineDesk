@@ -21,11 +21,13 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null,
     ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null,
     TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
-    GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0);
+    GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0,
+    SiteMatch? PreviousSiteMatch = null);
 
 /// <summary>助手本步最近发出的公开查询。可选的本地编号只关联助手明确检索的步骤原文。</summary>
 public sealed record GuideLookup(string Query, string? StepText, int? Returned, int? TitleOrSnippetMatches,
-    bool SavedOnly, string? LibraryEntryId = null);
+    bool SavedOnly, string? LibraryEntryId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] SiteMatch? Match = null);
 
 /// <summary>相似历史画面的文字索引与已送达的建议。亮度差越小越相似，不证明处于同一场景。</summary>
 public sealed record EarlierView(int ObservationId, int? FrameId, double SecondsAgo, double MeanPixelDifference,
@@ -84,13 +86,22 @@ public sealed record GuideEngine(string Id, string Mode, bool Configured, string
 
 /// <summary>助手按需指定站点、公开游戏词、原文和分页。未指定站点时可联查。</summary>
 public sealed record SiteQuery(string? Query = null, string? StepText = null, string? Site = null,
-    int? Count = null, int? Page = null);
+    int? Count = null, int? Page = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] SiteMatch? Previous = null);
+
+/// <summary>本局联查候选的标题、系列、排列依据和同名数量，不持有正文、链接或读取权限。</summary>
+public sealed record SiteMatch(string Title, string? Series, string Basis, int StepCandidates);
 
 /// <summary>仅限当次观察的文章。正文可由站点查询自带，也可按助手要求再读取。</summary>
-public sealed record SiteArticle(GuideSource Source, Func<CancellationToken, Task<GuidePage>> Read);
+public sealed record SiteArticle(GuideSource Source, Func<CancellationToken, Task<GuidePage>> Read,
+    string? RelatedLine = null);
 
 /// <summary>各站状态分别返回，保留另一站已经获得的结果。</summary>
-public sealed record SiteResults(SiteArticle[] Articles, string WikiStatus, string ForumStatus, string? Series);
+public sealed record SiteResults(SiteArticle[] Articles, string WikiStatus, string ForumStatus, SiteMatch? Match)
+{
+    /// <summary>从本次词条关联区获得的系列名，缺失时不沿用旧值。</summary>
+    public string? Series => Match?.Series;
+}
 
 /// <summary>按公开检索词查询资料，不接收画面或动作历史。</summary>
 public interface IGuideSearch

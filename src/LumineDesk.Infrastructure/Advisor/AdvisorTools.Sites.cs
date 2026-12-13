@@ -32,7 +32,7 @@ internal sealed partial class AdvisorTools
         "description":"Live anonymous guide lookup. Use public game terms only. Provide stepText or query. Auto finds the BWIKI series for a step and searches Miyoushe posts for it. To search one site explicitly use bwiki or miyoushe. Links and player information are not accepted.",
         "parameters":{"type":"object","properties":{
           "stepText":{"type":"string","description":"Visible step text without distance. Used for exact matching."},
-          "query":{"type":"string","description":"Quest name to disambiguate identical steps. If the series is wrong, set site=miyoushe and use the exact series title as query."},
+          "query":{"type":"string","description":"Visible quest title to distinguish identical steps. Omit if unknown. For site=miyoushe, use the series title."},
           "site":{"type":"string","enum":["auto","bwiki","miyoushe"]},
           "count":{"type":"integer","minimum":1,"description":"Number of ranked results to return. Omit for the whole page."},
           "page":{"type":"integer","minimum":1,"description":"Page number within the selected site. Auto pages Miyoushe."}
@@ -59,7 +59,8 @@ internal sealed partial class AdvisorTools
         if (!GuideSearch.IsPublicQuery(new(keyword + " " + step)) || query.Count <= 0 || query.Page <= 0)
             return "Use public game terms, a positive page and a positive count.";
         _webCalls++;
-        _lookup = new(keyword, step, null, null, false);
+        _lookup = new(keyword, step, null, null, false, Match: _lookup?.Match);
+        query = query with { Previous = _lookup.Match ?? input.PreviousSiteMatch };
         var response = await input.Search!.QuerySitesAsync(settings, query, token).ConfigureAwait(false);
         var results = response.Articles.Select(article =>
         {
@@ -70,13 +71,21 @@ internal sealed partial class AdvisorTools
             if (!string.IsNullOrWhiteSpace(step)) _stepText.Add(id, step);
             var match = !string.IsNullOrWhiteSpace(step) && (source.Snippet.Contains(step, StringComparison.OrdinalIgnoreCase)
                 || source.Title.Contains(step, StringComparison.OrdinalIgnoreCase));
-            return new { sourceId = id, source.Via, source.Title, source.Url, source.Snippet, containsStep = match };
+            return new { sourceId = id, source.Via, source.Title, source.Url, source.Snippet,
+                containsStep = match, article.RelatedLine };
         }).ToArray();
         var matches = results.Count(r => r.containsStep);
-        _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches };
+        _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
+            Match = response.Match ?? _lookup.Match };
         Log("site_search", new { response.WikiStatus, response.ForumStatus, linkedSeries = response.Series != null,
+            response.Match?.Basis, response.Match?.StepCandidates,
+            related = results.Count(r => r.RelatedLine is not null),
             returned = results.Length, matches, sources = results.Select(r => new { r.sourceId, r.Via, r.containsStep }) });
-        return JsonSerializer.Serialize(new { response.WikiStatus, response.ForumStatus, response.Series, results }, Json);
+        return JsonSerializer.Serialize(new { response.WikiStatus, response.ForumStatus, response.Series,
+            wikiTitle = response.Match?.Title, response.Match?.Basis, response.Match?.StepCandidates,
+            review = response.Match is { StepCandidates: > 1 }
+                ? "Several pages share this step. Check the quest title or use query to select a different one." : null,
+            results }, Json);
     }
 
     /// <summary>先检查来源再取得正文或图片，未找到匹配词与请求失败分别回报。</summary>

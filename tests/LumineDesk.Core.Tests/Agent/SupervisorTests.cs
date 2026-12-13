@@ -113,19 +113,22 @@ public sealed class SupervisorTests
     [Fact]
     public async Task SearchHistoryFollowsCurrentStep()
     {
-        var lookup = new GuideLookup("public guide", "gate", 5, 0, false);
+        var site = new SiteMatch("Door", "Town", "stepText", 2);
+        var lookup = new GuideLookup("public guide", "gate", 5, 0, false, Match: site);
         var fake = new Replay();
         var worker = new SupervisorWorker(fake.Context(true), fake.Options);
         try
         {
-            for (var i = 1; i <= 4; ++i)
+            for (var i = 1; i <= 5; ++i)
             {
                 fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0, Lookup = i == 1 ? lookup : null,
+                    State = i == 4 ? "complete" : "progress",
                     TaskUpdate = new(i < 3 ? "Gate" : "Forest", "Journal") };
                 await WaitUntil(() => worker.NeedsFrame);
                 Assert.Null(worker.Offer([(byte)i], [1], i));
                 await WaitUntil(() => Volatile.Read(ref fake.Saves) == i);
                 Assert.Equal(i is 2 or 3 ? lookup : null, fake.LastInput!.LastStepSearch);
+                Assert.Equal(i is 2 or 3 or 4 ? site : null, fake.LastInput.PreviousSiteMatch);
             }
         }
         finally

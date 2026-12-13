@@ -28,13 +28,15 @@ internal static class ForumArticle
         var raw = parts.ToString().Trim();
         var preview = Field(post, "content");
         if (raw.Length == 0 && preview.Length == 0) return null;
-        var snippet = Section(raw, label) ?? preview;
+        var snippet = Section(raw, label);
+        var related = snippet is null ? RelatedLine(raw, label) : null;
+        snippet ??= related is null ? preview : Section(raw, related) ?? preview;
         var source = new GuideSource(title, "https://www.miyoushe.com/ys/article/" + id, snippet, "Miyoushe");
         return new(source, ct =>
         {
             ct.ThrowIfCancellationRequested();
             return Task.FromResult(new GuidePage(raw.Length > 0 ? raw : preview, figures.ToArray()));
-        });
+        }, related);
 
         // 米游社将折叠标题和内容各编码成一个富文本数组，旧帖可能只有备用纯文本。
         void Append(string json, bool allowFold)
@@ -81,6 +83,28 @@ internal static class ForumArticle
     private static string Field(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
         value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Array ? value.ToString() : "";
+
+    /// <summary>先忽略排版差异。较长的小标题允许一个非数字的字不同，仍提供原行让模型自行核实。</summary>
+    private static string? RelatedLine(string text, string label)
+    {
+        var key = string.Concat(label.Where(char.IsLetterOrDigit));
+        if (key.Length == 0) return null;
+        string? similar = null;
+        foreach (var line in text.AsSpan().EnumerateLines())
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length < key.Length) continue;
+            var value = string.Concat(trimmed.ToString().Where(char.IsLetterOrDigit));
+            if (value.Contains(key, StringComparison.OrdinalIgnoreCase)) return trimmed.ToString();
+            if (similar is not null || key.Length < 6 || value.Length < key.Length) continue;
+            var heading = value.AsSpan(value.Length - key.Length);
+            if (value.AsSpan(0, value.Length - key.Length).IndexOfAnyExceptInRange('0', '9') >= 0) continue;
+            var index = heading.CommonPrefixLength(key.AsSpan());
+            if (index < key.Length && char.IsLetter(heading[index]) && char.IsLetter(key[index]) &&
+                heading[(index + 1)..].SequenceEqual(key.AsSpan(index + 1))) similar = trimmed.ToString();
+        }
+        return similar;
+    }
 
     /// <summary>返回命中的小节，完整正文和图号仍可按需读取。无匹配时不把标题当正文。</summary>
     internal static string? Section(string text, string label)
