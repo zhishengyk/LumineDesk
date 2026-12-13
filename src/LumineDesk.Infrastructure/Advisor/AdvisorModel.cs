@@ -24,6 +24,21 @@ public sealed class AdvisorModel(AdvisorHttp http) : IAdvisorModel
         to prefetch next time. Optional nextObservationSeconds sets the delay before the next observation.
         """;
 
+    /// <summary>仅在联网工具可用时，引导助手按当前任务检索并核对资料。</summary>
+    private const string SearchInstructions = """
+        Prioritize web_search before giving game advice. Identify the active objective and obstacle from
+        the current screen and relevant history. Search with the game title and exact public in-game
+        terms such as quest name, stage, location or dialogue in the game's language. Omit private data.
+        Search early on a new objective. If progress stalls, a suggestion fails or the target is unclear,
+        refine the query before repeating advice. Reuse verified findings while the same step is going well.
+        Verify the specific next step. A related page or nearby encounter alone does not establish a match.
+        Read the page if needed and available. Refresh the frame if the scene may have changed during research.
+        In evidence, record the finding and its returned source title or URL when used. Preserve uncertainty
+        in the send_to_lumine message itself. Missing information in a guide cannot prove that choices are
+        equivalent. If unsure, suggest a way to check in game. Focus on the next action and how to tell
+        if it worked. Avoid speculative directions, controls and predictions about later stages.
+        """;
+
     /// <inheritdoc />
     public async Task<bool> ProbeAsync(SupervisorSettings options, CancellationToken token)
     {
@@ -49,7 +64,7 @@ public sealed class AdvisorModel(AdvisorHttp http) : IAdvisorModel
         {
             input.Game, input.Goal, input.FrameId, input.At, input.CanAppend, input.CanReplan,
             history = input.History?.Index,
-            searchProvider = input.Search is not null && options.SearchEnabled ? options.Provider.ToString() : null,
+            searchProvider = tools.CanSearch ? options.Provider.ToString() : null,
         }, JsonSerializerOptions.Web);
         var content = new List<object> { new { type = "text", text } };
         tools.Prefetch(content);
@@ -57,7 +72,7 @@ public sealed class AdvisorModel(AdvisorHttp http) : IAdvisorModel
         content.Add(HistoryTools.Image(input.Jpeg));
         var messages = new List<object>
         {
-            new { role = "system", content = Instructions },
+            new { role = "system", content = tools.CanSearch ? Instructions + "\n\n" + SearchInstructions : Instructions },
             new { role = "user", content },
         };
 

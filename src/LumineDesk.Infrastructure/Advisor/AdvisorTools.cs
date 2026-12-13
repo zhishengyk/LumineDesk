@@ -63,12 +63,15 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         },"required":["message"],"additionalProperties":false}}}
         """)!;
 
+    /// <summary>联网提示、服务信息和工具声明共用同一可用条件。</summary>
+    public bool CanSearch => settings.Enabled && settings.SearchEnabled && input.Search is not null;
+
     /// <summary>选项关闭时不提供联网工具，调用分发也复用此白名单。</summary>
     public IEnumerable<JsonNode> Schemas()
     {
         if (_history is not null) yield return HistoryTools.Schema;
         if (input.Refresh is not null) yield return Refresh;
-        if (settings.Enabled && settings.SearchEnabled && input.Search is not null)
+        if (CanSearch)
         {
             yield return Search;
             if (settings.Provider != SearchProvider.Custom) yield return Fetch;

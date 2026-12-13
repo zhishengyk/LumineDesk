@@ -129,6 +129,28 @@ public sealed class GuideToolTests
         });
     }
 
+    /// <summary>仅在工具可用时引导检索，并允许模型只观察、无需发起请求或提交建议。</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SearchPriorityFollowsToolAvailability(bool enabled, bool hasService)
+    {
+        _settings.SearchEnabled = enabled;
+        var transport = new StubHandler().Json("/v1/chat/completions",
+            """{"choices":[{"message":{"content":"{\"state\":\"waiting\"}"}}]}""");
+        using var http = new AdvisorHttp(transport);
+        var input = new AdvisorInput("game", "goal", [1], Search: hasService ? new GuideSearch(http, new Plugin()) : null);
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        var request = JsonNode.Parse(Assert.Single(transport.Requests).Body)!;
+        var prompt = request["messages"]![0]!["content"]!.GetValue<string>();
+        var available = enabled && hasService;
+        Assert.Equal(available, prompt.Contains("Prioritize web_search", StringComparison.Ordinal));
+        Assert.Equal(available, request["tools"]!.AsArray().Any(t => t!["function"]!["name"]!.ToString() == "web_search"));
+        Assert.Equal(0, result.SearchCount);
+        Assert.Empty(result.Hint);
+    }
+
     /// <summary>同轮多次检索与读网页不产生自动提示。只有模型显式调用才得到完整消息。</summary>
     [Fact]
     public async Task SearchFetchAndExplicitSubmissionShareOneTurn()
