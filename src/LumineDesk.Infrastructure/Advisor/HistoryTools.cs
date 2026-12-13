@@ -43,16 +43,16 @@ internal sealed class HistoryTools(IAdvisorHistory history)
         {
             if (item is null) continue;
             var images = new List<object>();
-            var text = Read(item, images);
+            var text = Read(item, images, out _);
             content.Add(new { type = "text", text });
             content.AddRange(images);
         }
     }
 
     /// <summary>根据模型指定的范围读取，不改写条数或截断内容。</summary>
-    internal string Read(HistoryRead request, List<object> images)
+    internal string Read(HistoryRead request, List<object> images, out HistoryPage? page)
     {
-        HistoryPage page;
+        page = null;
         try { page = history.Read(request); }
         catch (ArgumentException) { return "Invalid history range or kind."; }
         var frames = page.Frames ?? [];

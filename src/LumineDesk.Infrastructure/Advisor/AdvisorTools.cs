@@ -429,6 +429,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         messages.Add(new { role = "assistant", content = "", tool_calls = requests });
         var images = new List<object>();
         var reviewedCalls = _webCalls + _localPictures;
+        var reviewedContent = 0;
         foreach (var call in requests)
         {
             token.ThrowIfCancellationRequested();
@@ -454,7 +455,11 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 else
                 {
                     content = await InvokeAsync(call.function.name, args, images, token).ConfigureAwait(false);
-                    if (call.function.name == "current_frame") reviewedCalls = _webCalls + _localPictures;
+                    if (call.function.name == "current_frame")
+                    {
+                        reviewedCalls = _webCalls + _localPictures;
+                        reviewedContent = images.Count;
+                    }
                 }
             }
             catch (PlaceholderPageException) when (!token.IsCancellationRequested)
@@ -472,13 +477,14 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             messages.Add(new { role = "tool", tool_call_id = call.id, content });
         }
 
-        if (reviewedCalls != _webCalls + _localPictures && input.Refresh is not null)
+        // 回查历史图和站内读图一样会耗时。同批资料合并刷新，末尾已有实时图时不再请求。
+        if (input.Refresh is not null && (reviewedCalls != _webCalls + _localPictures || reviewedContent != images.Count))
             await RefreshAsync(images, token).ConfigureAwait(false);
         if (images.Count > 0) messages.Add(new { role = "user", content = images });
         return null;
     }
 
-    /// <summary>搜索和读页期间游戏持续进行。复用新帧并提供期间的决策，交由模型核对提示与进展。</summary>
+    /// <summary>搜索、读页和回看历史期间游戏持续进行。用新帧和期间的决策重新核对进度。</summary>
     private async Task<string> RefreshAsync(List<object> images, CancellationToken token)
     {
         var view = await input.Refresh!(token).ConfigureAwait(false);
@@ -598,10 +604,14 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 return "Cleared for future observations.";
             case "read_history":
                 var range = args.Deserialize<HistoryRead>(Json) ?? throw new JsonException();
-                var previous = _history!.Reads;
-                var page = _history.Read(range, images);
-                Log("read_history", new { request = range, success = _history.Reads > previous });
-                return page;
+                var historyText = _history!.Read(range, images, out var historyPage);
+                Log("read_history", new
+                {
+                    request = range, success = historyPage is not null, frames = historyPage?.Frames?.Length ?? 0,
+                    interactions = historyPage?.Interactions?.Length,
+                    completePairs = historyPage?.Interactions?.Count(p => p.BeforeFrameId.HasValue && p.AfterFrameId.HasValue),
+                });
+                return historyText;
             case "current_frame":
                 return await RefreshAsync(images, token).ConfigureAwait(false);
             case "list_search_engines":

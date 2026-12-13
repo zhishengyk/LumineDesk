@@ -47,6 +47,8 @@ public sealed class AdvisorApiTests
             return request.Kind switch
             {
                 "frames" => new("frames", null, [], Frames: [new(21, 8, [9, 8, 7])]),
+                "interactions" when request.Key == "missing" => new("interactions", null, [22], Frames: [],
+                    Interactions: [new(22, "missing", 8.1, 8.3, null, null)]),
                 "interactions" => new("interactions", 20, [], Frames: [new(20, 7, [8]), new(21, 8, [9])],
                     Interactions: [new(20, "x", 7.1, 7.3, 20, 21)]),
                 "decisions" => new("decisions", null, [], Decisions: [new(21, 8, "older decision", "executed")]),
@@ -82,6 +84,46 @@ public sealed class AdvisorApiTests
         Assert.Equal(2, reply[2]!["content"]!.AsArray().Count(p => p!["type"]!.ToString() == "image_url"));
         Assert.Contains("操作 20 按下 x 前", reply[2]!["content"]![0]!["text"]!.GetValue<string>());
         Assert.Contains("操作 20 按下 x 后", reply[2]!["content"]![2]!["text"]!.GetValue<string>());
+    }
+
+    /// <summary>历史图片之后补充实时图，同批只在最后一次读图后补一次。显式刷新后的文字查询不引发重复刷新。</summary>
+    [Theory]
+    [InlineData("frames", 1, 1)]
+    [InlineData("interactions", 1, 2)]
+    [InlineData("frames,interactions", 1, 3)]
+    [InlineData("frames,current_frame,actions", 1, 1)]
+    [InlineData("current_frame,frames", 2, 1)]
+    [InlineData("actions,decisions", 0, 0)]
+    [InlineData("missing", 0, 0)]
+    public async Task AHistoryPictureBatchEndsOnLiveEvidence(string kinds, int expectedRefreshes, int expectedHistoryImages)
+    {
+        var history = new History();
+        var refreshed = 0;
+        var tools = new AdvisorTools(_options, new("game", "goal", [7], history, FrameId: 24,
+            Refresh: _ => Task.FromResult(new AdvisorView([6], 24 + ++refreshed, 10, history))));
+        var calls = new JsonArray();
+        foreach (var kind in kinds.Split(','))
+        {
+            var live = kind == "current_frame";
+            var request = kind == "missing" ? new HistoryRead("interactions", 1, Key: "missing") : new HistoryRead(kind, 1, Key: "x");
+            calls.Add(new JsonObject
+            {
+                ["id"] = $"id{calls.Count}", ["function"] = new JsonObject
+                {
+                    ["name"] = live ? "current_frame" : "read_history",
+                    ["arguments"] = live ? "{}" : JsonSerializer.Serialize(request, JsonSerializerOptions.Web),
+                },
+            });
+        }
+        var messages = new List<object>();
+        Assert.Null(await tools.RespondAsync(calls, messages, default));
+        Assert.Equal(expectedRefreshes, refreshed);
+        Assert.Equal(calls.Count + 1 + (expectedRefreshes > 0 ? 1 : 0), messages.Count);
+        if (expectedRefreshes == 0) return;
+        var content = JsonNode.Parse(JsonSerializer.Serialize(messages[^1]))!["content"]!.AsArray();
+        Assert.Equal(expectedHistoryImages + expectedRefreshes, content.Count(p => p!["type"]!.ToString() == "image_url"));
+        Assert.Contains($"Current frame ID {24 + expectedRefreshes}", content[^2]!["text"]!.GetValue<string>());
+        Assert.Equal("data:image/jpeg;base64,Bg==", content[^1]!["image_url"]!["url"]!.GetValue<string>());
     }
 
     /// <summary>按上次观察和当前步骤两者中较新的起点展示输入，排除尚不可见的动作。回查时机和范围留给助手。</summary>
