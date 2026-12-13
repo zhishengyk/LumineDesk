@@ -142,6 +142,26 @@ public sealed class CommunitySearchTests
         Assert.Contains("先看指示灯", Assert.Single(lookup.Passages!).Text);
     }
 
+    /// <summary>上局的依据仅在无追踪、未检索且已开启直查时提示，不自动发网络请求。</summary>
+    [Fact]
+    public void PriorStepIsUnverifiedAndOnlyAvailableBeforeLookup()
+    {
+        var handler = Responses();
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http),
+            UnverifiedStep: new("Open door", "Chapter two", 42));
+        var text = new AdvisorTools(_settings, input).FrameReview;
+        Assert.Contains("待核实", text);
+        Assert.Contains("Open door", text);
+        Assert.Contains("Chapter two", text);
+        Assert.DoesNotContain("Open door", new AdvisorTools(_settings, input with { TrackedTask = "Next" }).FrameReview);
+        var seen = input with { LastStepSearch = new("Map", "Unknown", 0, 0, false) };
+        Assert.DoesNotContain("Open door", new AdvisorTools(_settings, seen).FrameReview);
+        _settings.SearchEnabled = false;
+        Assert.DoesNotContain("Open door", new AdvisorTools(_settings, input).FrameReview);
+        Assert.Empty(handler.Requests);
+    }
+
     /// <summary>命中小节只用于当前步骤。模型可关闭沿用，换步、关闭搜索与普通序列化均不携带原文。</summary>
     [Theory]
     [InlineData(true)]

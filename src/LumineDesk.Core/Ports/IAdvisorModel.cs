@@ -22,7 +22,10 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null,
     TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
     GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0,
-    SiteMatch? PreviousSiteMatch = null);
+    SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null);
+
+/// <summary>其他运行中进入某一步时记录的任务原文和当时的依据，不代表本局已确认。</summary>
+public sealed record PriorStep(string StepText, string Reason, double At);
 
 /// <summary>助手本步最近发出的公开查询。可选的本地编号只关联助手明确检索的步骤原文。</summary>
 public sealed record GuideLookup(string Query, string? StepText, int? Returned, int? TitleOrSnippetMatches,

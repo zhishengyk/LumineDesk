@@ -14,6 +14,59 @@ public sealed class SupervisorTests
     private static readonly Assessment Stuck = new("blocked", "Find the exit", "Same locked door",
         "Check the hall", "Try the other door", "Outside", "unknown");
 
+    /// <summary>重开时仅恢复上一次进入该步骤的依据，无标题的试探不覆盖它。清空和结束后不再恢复。</summary>
+    [Fact]
+    public void UnverifiedHistoryKeepsOnlyTheLastTransition()
+    {
+        var previous = new ProgressNote("goal", "old", "plan", "", "", "unknown", "progress",
+            10, 2, "before", new("Check door", "First chapter"));
+        var entry = previous with { Run = "last", At = 30, TaskUpdate = new("Check door", "New chapter") };
+        var repeat = entry with { At = 40, TaskUpdate = new("Check door", "Trying again") };
+        var other = entry with { TaskUpdate = new("Go north", "Compass") };
+        var empty = repeat with { TaskUpdate = new("", "Cleared") };
+        var start = repeat with { Run = "now", TaskUpdate = null };
+        var candidate = new PriorStep("Check door", "New chapter", 30);
+        Assert.Equal(candidate, SupervisorWorker.PreviousStep([previous, entry, repeat, start], "now"));
+        Assert.Equal(candidate, SupervisorWorker.PreviousStep([previous, other, entry, repeat], "now"));
+        Assert.Equal(candidate, SupervisorWorker.PreviousStep([empty, entry, repeat], "now"));
+        Assert.Null(SupervisorWorker.PreviousStep([previous, entry, repeat], "last"));
+        Assert.Null(SupervisorWorker.PreviousStep([previous, empty, start], "now"));
+        Assert.Null(SupervisorWorker.PreviousStep([entry, start with { State = "complete" }], "now"));
+    }
+
+    /// <summary>候选只交给开启站内查询的助手。既不写入任务，也不在助手清除后再次出现。</summary>
+    [Theory]
+    [InlineData(SearchProvider.Community, true)]
+    [InlineData(SearchProvider.Auto, false)]
+    public async Task HistoryDoesNotSelectOrRestoreTheTask(SearchProvider provider, bool available)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "", NextObservationSeconds = 0,
+            TaskUpdate = new("", "The journal has changed") },
+            Saved = [new("goal", "", "", "", "", "unknown", "progress", 2, 10, "old", new("Open gate", "Journal"))] };
+        fake.Options.SearchEnabled = true;
+        fake.Options.Provider = provider;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [1], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            Assert.Equal(available ? "Open gate" : null, fake.LastInput!.UnverifiedStep?.StepText);
+            Assert.Empty(fake.LastInput.TrackedTask);
+            Assert.Null(fake.LastInput.LastStepSearch);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([1], [1], 2);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 2);
+            Assert.Null(fake.LastInput!.UnverifiedStep);
+            Assert.Empty(fake.LastInput.TrackedTask);
+            Assert.Equal(0, worker.Status.Delivered);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>模型可在长检索后重新取图，建议绑定刷新后的签名，不依赖原图的时刻。</summary>
     [Fact]
     public async Task FreshFrameDuringToolCallReplacesSceneReference()
@@ -546,7 +599,9 @@ public sealed class SupervisorTests
         /// <inheritdoc />
         public Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest query, CancellationToken token) => throw new NotSupportedException();
         /// <inheritdoc />
-        public ProgressNote[] Load(string scope) { Interlocked.Increment(ref Loads); return []; }
+        public ProgressNote[] Load(string scope) { Interlocked.Increment(ref Loads); return Saved; }
+        /// <summary>同目标在此前运行保存的观察。</summary>
+        internal ProgressNote[] Saved { get; init; } = [];
         /// <inheritdoc />
         public void Append(string scope, int id, ProgressNote note, CancellationToken token) => Interlocked.Increment(ref Saves);
         /// <inheritdoc />

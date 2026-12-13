@@ -51,6 +51,9 @@ internal sealed class SupervisorWorker
     /// <summary>仅当前工作者记住上次联查的候选，用于区分不同任务中相同的步骤文字。</summary>
     private SiteMatch? _previousSiteMatch;
 
+    /// <summary>同目标上一次追踪的候选，只用于核对，不能恢复任务状态或旧攻略。</summary>
+    private PriorStep? _unverifiedStep;
+
     /// <summary>模型为当前步骤留下的现场记录。仅在观察线程读写，不作为建议或持久化历史。</summary>
     private string? _stepMemory;
 
@@ -200,6 +203,25 @@ internal sealed class SupervisorWorker
         ticket.Receipt.TrySetResult((ticket.Frame, null));
     }
 
+    /// <summary>取最近一次进入该步骤的依据，跳过后续重复确认。明确清空、完成或本局已有变更都阻止旧任务出现。</summary>
+    internal static PriorStep? PreviousStep(IReadOnlyList<ProgressNote> history, string run)
+    {
+        PriorStep? prior = null;
+        string? source = null;
+        for (var i = history.Count - 1; i >= 0; i--)
+        {
+            var note = history[i];
+            if (note.State == "complete") break;
+            if (note.TaskUpdate is not { Task: not null } update || string.IsNullOrWhiteSpace(update.Reason)) continue;
+            var text = update.Task.Trim();
+            if (string.IsNullOrEmpty(note.Run) || note.Run == run || text.Length == 0 ||
+                prior is not null && (note.Run != source || prior.StepText != text)) break;
+            source = note.Run;
+            prior = new(text, update.Reason, note.At);
+        }
+        return prior;
+    }
+
     /// <summary>后台处理最新帧，错误退避只影响助手。</summary>
     private async Task RunAsync(CancellationToken token)
     {
@@ -212,6 +234,8 @@ internal sealed class SupervisorWorker
             catch (Exception) { _status = _status with { MemoryError = true }; }
             if (_settings.SearchEnabled)
             {
+                if (_settings.Provider == SearchProvider.Community)
+                    _unverifiedStep = PreviousStep(history, History.Run);
                 foreach (var run in history.Select(n => n.Run).Append(History.Run))
                     if (Guid.TryParseExact(run, "N", out var id)) _guideRuns.Add(id);
             }
@@ -276,12 +300,13 @@ internal sealed class SupervisorWorker
             _lastFailedAttempt,
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
-            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch);
+            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence);
         _prefetch = result.NextRead;
+        if (result.TaskUpdate is not null || result.State == "complete" || trackedTask.Length > 0) _unverifiedStep = null;
         // 在交接本轮新建议之前划分步骤。重复报出原文不会抹掉已核实的信息。
         var stepChanged = trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite;
         if (stepChanged)

@@ -83,6 +83,9 @@ internal sealed partial class AdvisorTools
     {
         null when !string.IsNullOrWhiteSpace(input.TrackedTask) =>
             "本步还没查攻略。先调用 site_search，stepText 用 trackedTask 的步骤原文，再结合当前画面判断。",
+        null when input.UnverifiedStep is { } prior =>
+            "上次追踪（本局待核实）" + JsonSerializer.Serialize(prior, Json) +
+            "。先用 site_search 按步骤原文和任务名查攻略，对照当前画面，吻合再用 taskUpdate 追踪。",
         null => "目标不清时先核对游戏任务日志。新步骤可用 site_search 查站内攻略。",
         { Returned: 0 } => "上次站内无结果，可换任务名或指定站点。",
         { TitleOrSnippetMatches: 0 } => "上次摘要未逐字命中，核对任务原文。",

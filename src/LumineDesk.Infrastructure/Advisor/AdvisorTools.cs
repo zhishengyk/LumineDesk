@@ -338,6 +338,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
             hasStepMemory = input.StepMemory is not null, input.StepDeliveries, stepPassages = StepPassages?.Length ?? 0,
+            hasUnverifiedStep = IsCommunity && CanSearch && input.UnverifiedStep is not null &&
+                string.IsNullOrWhiteSpace(input.TrackedTask) && input.LastStepSearch is null,
             previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
