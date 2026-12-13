@@ -108,6 +108,21 @@ public sealed class StorageTests : IDisposable
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.tmp"));
     }
 
+    /// <summary>记忆按目标隔离并跨实例恢复，取消后不能覆盖旧记录。</summary>
+    [Fact]
+    public void TaskMemoryIsBoundedAndIsolated()
+    {
+        var memory = new TaskMemory(_directory);
+        var notes = Enumerable.Range(1, 20).Select(i => new ProgressNote(i.ToString(), "screen", "plan",
+            "", "", "unknown", "progress")).ToArray();
+        memory.Save("game/goal", notes, default);
+        Assert.Throws<OperationCanceledException>(() => memory.Save("game/goal", [], new CancellationToken(true)));
+        var restarted = new TaskMemory(_directory);
+        Assert.Empty(restarted.Load("new goal"));
+        Assert.Equal(notes[^12..], restarted.Load("game/goal"));
+        Assert.Single(Directory.GetFiles(_directory));
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {

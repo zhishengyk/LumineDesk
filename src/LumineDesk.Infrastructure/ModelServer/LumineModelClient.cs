@@ -166,6 +166,14 @@ public sealed class LumineModelClient : IModelServerConnection
             }
         }
 
+        foreach (var flag in new[] { "advisor_replan_v1", "advisor_text_v1" })
+        {
+            if (reasoning && health[flag]?.GetValueKind() == JsonValueKind.True)
+            {
+                config[flag] = true;
+            }
+        }
+
         Mode = mode;
         return new ServerConfig(mode, forceThinkingSteps, config["action_window_frames"]?.DeepClone(),
             config["max_len"]?.DeepClone(), historyRounds, config);
@@ -384,6 +392,13 @@ public sealed class LumineModelClient : IModelServerConnection
             writer.WritePropertyName("image_url");
             WriteDataUrl(writer, jpeg);
             writer.WriteEndObject();
+            if (reasoning && request.Hint is { } hint)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("type", "text");
+                writer.WriteString("text", hint.Text);
+                writer.WriteEndObject();
+            }
         }
 
         writer.WriteEndArray();
@@ -400,6 +415,10 @@ public sealed class LumineModelClient : IModelServerConnection
         if (reasoning)
         {
             writer.WriteBoolean("include_reasoning_context", true);
+            if (request.Jpeg is not null && request.Hint is { Replan: true })
+            {
+                writer.WriteBoolean("advisor_replan", true);
+            }
         }
         else
         {

@@ -63,6 +63,24 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal("keep", document["capture"]!["future_option"]!.GetValue<string>());
     }
 
+    /// <summary>助手密钥与主密钥分别保护，自动保存保留未编辑的外部设置。</summary>
+    [Fact]
+    public void Supervisor_PersistsProtectedIndependentCredentials()
+    {
+        var settings = Open();
+        settings.Current.ModelServer.ApiKey = "primary-example";
+        settings.Current.Supervisor.ApiKey = "assistant-example";
+        settings.Current.Supervisor.Enabled = true;
+        settings.Flush();
+        var file = File.ReadAllText(_paths.SettingsFile);
+        Assert.DoesNotContain("primary-example", file);
+        Assert.DoesNotContain("assistant-example", file);
+        var saved = Open().Current;
+        Assert.Equal("primary-example", saved.ModelServer.ApiKey);
+        Assert.Equal("assistant-example", saved.Supervisor.ApiKey);
+        Assert.True(saved.Supervisor.Enabled);
+    }
+
     /// <summary>同一字段两端都有修改时使用本次界面输入，已保存的输入不再覆盖之后的外部修改。</summary>
     [Fact]
     public void Flush_OnlyPendingEditsWinConflicts()

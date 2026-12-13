@@ -41,7 +41,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IRecipient<Ove
 
     /// <summary>创建设置窗口的 ViewModel。</summary>
     public SettingsViewModel(SettingsService settings, ConnectStepViewModel connection, Translator translator, IMessenger messenger,
-        FolderLauncher folders, AppPaths paths)
+        FolderLauncher folders, AppPaths paths, SupervisorViewModel supervisor)
     {
         _settings = settings;
         _translator = translator;
@@ -49,6 +49,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IRecipient<Ove
         _folders = folders;
         _paths = paths;
         Connection = connection;
+        Supervisor = supervisor;
         Languages = DisplayNames.Languages(translator);
         OverlayModes = DisplayNames.OverlayModes(translator);
         OverlayDocks = DisplayNames.OverlayDocks(translator);
@@ -57,6 +58,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IRecipient<Ove
 
     /// <summary>连接设置（API 密钥与主窗口第 1 步共用）。</summary>
     public ConnectStepViewModel Connection { get; }
+
+    /// <summary>可选的任务助手配置与最新状态。</summary>
+    public SupervisorViewModel Supervisor { get; }
 
     /// <summary>界面语言选项（第一项为跟随系统）。</summary>
     public IReadOnlyList<Option<string>> Languages { get; }

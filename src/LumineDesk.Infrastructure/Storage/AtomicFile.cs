@@ -11,7 +11,7 @@ public static class AtomicFile
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
 
     /// <summary>原子写入文本。</summary>
-    public static void WriteAllText(string path, string text)
+    public static void WriteAllText(string path, string text, CancellationToken cancellationToken = default)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
@@ -25,6 +25,7 @@ public static class AtomicFile
                 stream.Flush(flushToDisk: true);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temp, path, overwrite: true);
         }
         finally

@@ -8,6 +8,9 @@ public sealed class AppSettings
     /// <summary>模型服务连接设置。</summary>
     public ModelServerSettings ModelServer { get; set; } = new();
 
+    /// <summary>可选的通用任务助手，默认关闭。</summary>
+    public SupervisorSettings Supervisor { get; set; } = new();
+
     /// <summary>截图设置。</summary>
     public CaptureSettings Capture { get; set; } = new();
 

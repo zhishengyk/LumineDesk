@@ -364,6 +364,22 @@ public class CompositionTests
         var settings = provider.GetRequiredService<SettingsService>();
         var current = settings.Current;
 
+        // 预设关闭。改变助手地址不得沿用旧密钥，也不影响主模型设置。
+        var assistant = settingsView.Supervisor;
+        Assert.False(assistant.Enabled);
+        Assert.False(assistant.SearchEnabled);
+        assistant.BaseUrl = "https://vision.example/v1";
+        assistant.ApiKey = "temporary-test";
+        assistant.BaseUrl = "https://new.example/v1";
+        Assert.Empty(assistant.ApiKey);
+        assistant.Enabled = true;
+        assistant.SearchEnabled = true;
+        assistant.Provider = (int)SearchProvider.SearXng;
+        Assert.True(assistant.UseSearXng);
+        Assert.True(current.Supervisor.Enabled);
+        assistant.Enabled = false;
+        assistant.SearchEnabled = false;
+
         // 设置：不透明度限制在 40%~95%；“动鼠标时暂停”对应两种接管模式；遮罩档位与运行面板同步。
         settingsView.OverlayOpacityPercent = 20;
         Assert.Equal(0.4, current.Overlay.Opacity, 3);
@@ -461,7 +477,9 @@ public class CompositionTests
         var tokens = Descendants(advancedView).OfType<Wpf.Ui.Controls.NumberBox>().Single(control =>
             BindingOperations.GetBindingExpression(control, Wpf.Ui.Controls.NumberBox.ValueProperty)?.ParentBinding.Path.Path
             == nameof(AdvancedSettingsViewModel.MaxTokens));
-        var password = Descendants(settingsView).OfType<Wpf.Ui.Controls.PasswordBox>().Single();
+        var password = Descendants(settingsView).OfType<Wpf.Ui.Controls.PasswordBox>().Single(control =>
+            BindingOperations.GetBindingExpression(control, Wpf.Ui.Controls.PasswordBox.PasswordProperty)?.ParentBinding.Path.Path
+            == "Connection.ApiKey");
         var originalTokens = advanced.MaxTokens;
         var originalInstruction = launcher.Window.Instruction;
 

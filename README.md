@@ -14,6 +14,15 @@ See the upstream project at [LumineResearch/Lumine2](https://github.com/LumineRe
 - **Manual takeover** pauses the AI when you move the mouse and resumes it when you stop. You can also stop the session at any time.
 - **Run diagnostics** show the reasoning and action for each step, along with timing for each stage.
 
+## Optional task assistant
+
+Under Settings → Task assistant, enter a Chat Completions base URL (such as `https://example.com/v1`), API key and vision model ID. Test connection uses a synthetic image. One switch enables observation, planning, loop detection, guidance and local memory. Lumine2 keeps control of gameplay. No Python or relay plugin is required.
+
+- The assistant is off by default. When enabled, the chosen model receives game frames, goals, action summaries and task history. Frames may include player information. API charges may apply. Windows DPAPI protects the key. Up to 12 notes per game, goal, endpoint and model are stored in `User/Supervisor`. Turn the assistant off before deleting this folder to clear memory.
+- Guide search is separately opt-in. Choose [Responses web_search](https://developers.openai.com/api/docs/guides/tools-web-search), [Exa MCP](https://exa.ai/docs/reference/exa-mcp) or a [JSON-enabled SearXNG endpoint](https://docs.searxng.org/dev/search_api.html) ending in `/search`. Independent search receives query terms only. Search failures leave visual assessment running without switching providers. Web guidance requires model review against a fresh frame and citations from at least two different hosts. Guidance may still be incorrect.
+- In reasoning mode, one-shot hints follow the current image when the server advertises `advisor_text_v1: true` or `advisor_replan_v1: true` in `/health`. Only the latter requests immediate replanning. Other servers show suggestions in Settings. Delivery does not imply success. Turning off the assistant leaves prior server history intact.
+- Editing a live connection disables the assistant until re-enabled. Avoid running a second guidance relay. User takeover, losing focus and stopping cancel pending work. Completion of a goal does not stop the main loop.
+
 ## Screenshot
 
 ![LumineDesk showing AI reasoning, actions, and response latency in Genshin Impact](docs/images/preview.png)

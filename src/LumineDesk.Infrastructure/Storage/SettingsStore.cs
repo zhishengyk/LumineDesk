@@ -62,21 +62,28 @@ public sealed class SettingsStore
 
         // 调试选项只在本次运行有效：旧版本保存过的值也不读取，启动时全部关闭。
         settings.Debug = new DebugSettings();
-        var apiKey = settings.ModelServer.ApiKey;
+        settings.ModelServer.ApiKey = Unprotect(settings.ModelServer.ApiKey);
+        settings.Supervisor.ApiKey = Unprotect(settings.Supervisor.ApiKey);
+        return settings;
+    }
+
+    /// <summary>独立读取两套服务的密钥，不把失效的密文发送给服务。</summary>
+    private string? Unprotect(string? apiKey)
+    {
         if (apiKey is not null && apiKey.StartsWith(ProtectedPrefix, StringComparison.Ordinal))
         {
             try
             {
-                settings.ModelServer.ApiKey = _protector.Unprotect(apiKey[ProtectedPrefix.Length..]);
+                return _protector.Unprotect(apiKey[ProtectedPrefix.Length..]);
             }
             catch (Exception exception)
             {
                 _logger.LogWarning(exception, "Cannot decrypt the saved API key; please enter it again.");
-                settings.ModelServer.ApiKey = null;
+                return null;
             }
         }
 
-        return settings;
+        return apiKey;
     }
 
     /// <summary>读取原始对象以保留未知字段和密钥密文。解析失败时不覆盖外部文件。</summary>
@@ -97,7 +104,7 @@ public sealed class SettingsStore
     public void Save(AppSettings settings, AppSettings? previous = null)
     {
         var node = PersistentFields(settings);
-        var keyFromClient = true;
+        var merged = false;
         if (previous is not null)
         {
             var before = PersistentFields(previous);
@@ -118,18 +125,23 @@ public sealed class SettingsStore
                 MergeChanges(latest, before, node);
                 latest.Remove(DebugPropertyName);
                 node = latest;
-                keyFromClient = previous.ModelServer.ApiKey != settings.ModelServer.ApiKey;
+                merged = true;
             }
         }
 
-        // 界面输入的密钥一律加密。外部已加密的值原样保留，避免重复加密或写回旧密钥。
-        if (node["model_server"]?["api_key"]?.GetValue<string>() is { Length: > 0 } key &&
+        Protect(node, "model_server", !merged || previous!.ModelServer.ApiKey != settings.ModelServer.ApiKey);
+        Protect(node, "supervisor", !merged || previous!.Supervisor.ApiKey != settings.Supervisor.ApiKey);
+        AtomicFile.WriteAllText(_path, node.ToJsonString(SerializerOptions));
+    }
+
+    /// <summary>本机输入始终加密，保留未编辑的外部密文。</summary>
+    private void Protect(JsonObject node, string section, bool keyFromClient)
+    {
+        if (node[section]?["api_key"]?.GetValue<string>() is { Length: > 0 } key &&
             (keyFromClient || !key.StartsWith(ProtectedPrefix, StringComparison.Ordinal)))
         {
-            node["model_server"]!["api_key"] = ProtectedPrefix + _protector.Protect(key);
+            node[section]!["api_key"] = ProtectedPrefix + _protector.Protect(key);
         }
-
-        AtomicFile.WriteAllText(_path, node.ToJsonString(SerializerOptions));
     }
 
     /// <summary>递归合并对象和字典，数组作为单项替换。仅删除界面明确移除的键。</summary>

@@ -10,6 +10,7 @@ using LumineDesk.Core.Application;
 using LumineDesk.Core.Ports;
 using LumineDesk.Core.Telemetry;
 using LumineDesk.Infrastructure.Logging;
+using LumineDesk.Infrastructure.Advisor;
 using LumineDesk.Infrastructure.ModelServer;
 using LumineDesk.Infrastructure.Storage;
 using LumineDesk.Platform.Windows;
@@ -42,6 +43,11 @@ public static class ServiceRegistration
             provider.GetRequiredService<ISecretProtector>(), provider.GetRequiredService<ILogger<SettingsStore>>()));
         services.AddSingleton<IPromptRepository>(new PromptRepository(paths.BuiltInPrompts, paths.UserPrompts));
         services.AddSingleton<IModelServerFactory, ModelServerFactory>();
+        services.AddSingleton<AdvisorHttp>();
+        services.AddSingleton<IAdvisorModel, AdvisorModel>();
+        services.AddSingleton<IGuideSearch, GuideSearch>();
+        services.AddSingleton<ITaskMemory>(new TaskMemory(System.IO.Path.Combine(paths.UserDirectory, "Supervisor")));
+        services.AddSingleton<SupervisorViewModel>();
         services.AddSingleton<IRunLogFactory, RunLogFactory>();
 
         // Platform：窗口、截图与输入环境、系统指针设置。

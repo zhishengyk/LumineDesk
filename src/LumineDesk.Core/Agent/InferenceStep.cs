@@ -26,14 +26,19 @@ public sealed class InferenceStep
     /// <summary>停止信号。</summary>
     private readonly StopSignal _stop;
 
+    /// <summary>随会话释放的助手。推理线程不等待观察结果。</summary>
+    private readonly SupervisorSession? _supervisor;
+
     /// <summary>创建推理器。</summary>
-    public InferenceStep(IModelServer model, IFrameEncoder encoder, IClock clock, FrameSize frameSize, StopSignal stop)
+    public InferenceStep(IModelServer model, IFrameEncoder encoder, IClock clock, FrameSize frameSize, StopSignal stop,
+        SupervisorSession? supervisor = null)
     {
         _model = model;
         _encoder = encoder;
         _clock = clock;
         _frameSize = frameSize;
         _stop = stop;
+        _supervisor = supervisor;
     }
 
     /// <summary>
@@ -67,9 +72,11 @@ public sealed class InferenceStep
         {
             // 1. 缩放并编码当前帧。为控制执行记录体积，图片不写入记录（processed_frame 保持 null，与原版不同），只记尺寸和耗时。
             byte[]? jpeg = null;
+            AdvisorHint? hint = null;
             if (frame is not null)
             {
                 var encoded = _encoder.Encode(frame, _frameSize);
+                hint = _supervisor?.Observe(frame, _encoder, encoded.Jpeg);
                 frame.Dispose();
                 frame = null;
                 jpeg = encoded.Jpeg;
@@ -86,8 +93,14 @@ public sealed class InferenceStep
             ModelReply reply;
             try
             {
-                reply = await _model.CompleteAsync(new ModelRequest(systemPrompt, jpeg, observationIndex), _stop.Token)
+                reply = await _model.CompleteAsync(new ModelRequest(systemPrompt, jpeg, observationIndex, hint), _stop.Token)
                     .ConfigureAwait(false);
+                if (hint is not null)
+                {
+                    _supervisor?.Acknowledge(hint);
+                    record["advisor_hint_sent"] = true;
+                    record["advisor_replan_requested"] = hint.Replan;
+                }
             }
             finally
             {

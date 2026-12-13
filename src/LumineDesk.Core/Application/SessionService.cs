@@ -44,10 +44,38 @@ public sealed class SessionService
     /// <summary>当前运行的停止信号，没有运行时为 null。</summary>
     private StopSignal? _current;
 
+    /// <summary>只读观察、检索与摘要存储，由组合根提供。</summary>
+    private readonly IAdvisorModel? _advisor;
+    /// <summary>可选的搜索接口。</summary>
+    private readonly IGuideSearch? _search;
+    /// <summary>任务历史存储。</summary>
+    private readonly ITaskMemory? _memory;
+    /// <summary>仅在当前会话有效。</summary>
+    private volatile SupervisorSession? _supervisor;
+    /// <summary>包括会话启动期间的开关更新。</summary>
+    private SupervisorSettings? _supervisorSettings;
+
+    /// <summary>设置窗口轮询的只读快照。</summary>
+    public SupervisorStatus? SupervisorStatus => _supervisor?.Status;
+
+    /// <summary>实时关闭或切换助手，不重启主推理会话。</summary>
+    public void ConfigureSupervisor(SupervisorSettings settings)
+    {
+        lock (_lock)
+        {
+            if (_current is not null)
+            {
+                _supervisorSettings = settings.Copy();
+                _supervisor?.Configure(settings);
+            }
+        }
+    }
+
     /// <summary>创建会话服务。</summary>
     public SessionService(IModelServerFactory modelFactory, IPromptRepository prompts, IRunLogFactory runLogFactory,
         IGameEnvironmentFactory environmentFactory, ISystemMouseSettings mouseSettings, IAgentMonitor monitor,
-        IClock clock, ILogger<SessionService> logger)
+        IClock clock, ILogger<SessionService> logger, IAdvisorModel? advisor = null,
+        IGuideSearch? search = null, ITaskMemory? memory = null)
     {
         _modelFactory = modelFactory;
         _prompts = prompts;
@@ -57,6 +85,9 @@ public sealed class SessionService
         _monitor = monitor;
         _clock = clock;
         _logger = logger;
+        _advisor = advisor;
+        _search = search;
+        _memory = memory;
     }
 
     /// <summary>是否有运行正在进行。</summary>
@@ -87,6 +118,7 @@ public sealed class SessionService
             }
 
             _current = stop;
+            _supervisorSettings = request.Settings.Supervisor.Copy();
         }
 
         var completion = new TaskCompletionSource<SessionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -96,6 +128,8 @@ public sealed class SessionService
             lock (_lock)
             {
                 _current = null;
+                _supervisor = null;
+                _supervisorSettings = null;
             }
 
             stop.Dispose();
@@ -164,7 +198,7 @@ public sealed class SessionService
 
             // 失焦、接管、退避等事件写入旁路文件；循环收到的通知同时转给界面和事件记录器。
             events = new RunEventRecorder(log, _clock);
-            var monitor = new CompositeAgentMonitor(_monitor, events);
+            IAgentMonitor monitor = new CompositeAgentMonitor(_monitor, events);
             _logger.LogInformation("Execution log: {Path}", logPath);
 
             // 2. 检查服务、拼出 system prompt，并在控制游戏之前重置服务端上下文。
@@ -200,13 +234,19 @@ public sealed class SessionService
                 server.ForceThinkingSteps, logPath));
 
             // 3. 绑定游戏环境，修改系统鼠标设置，运行循环。模拟游戏环境不发送输入，也就不需要修改指针设置。
+            using var supervisor = CreateSupervisor(server, request.Game, config.Instruction, stop.Token);
+            if (supervisor is not null)
+            {
+                monitor = new CompositeAgentMonitor(monitor, supervisor);
+            }
+
             using var environment = _environmentFactory.Create(new GameEnvironmentRequest(request.WindowHandle,
                 settings.Capture.Mode, settings.UserTakeover.EffectivePauseSeconds, debug.SimulateGame,
                 settings.Capture.JpegQuality));
             using var mouse = debug.SimulateGame ? null : _mouseSettings.Apply();
             using var game = new GameController(new GameControllerOptions(), environment.Window, environment.Input,
                 environment.Frames, environment.Encoder, environment.Waiter, _clock, stop, monitor, _logger);
-            var inference = new InferenceStep(model, environment.Encoder, _clock, frameSize, stop);
+            var inference = new InferenceStep(model, environment.Encoder, _clock, frameSize, stop, supervisor);
             var loop = new AgentLoop(new AgentLoopOptions
             {
                 Instruction = config.Instruction,
@@ -248,6 +288,24 @@ public sealed class SessionService
             ? new AgentStatus(AgentState.Failed, outcome.Error?.Message)
             : new AgentStatus(AgentState.Stopped));
         return outcome;
+    }
+
+    /// <summary>只在服务明确声明支持时扩展推理请求。其余服务继续使用原始动作协议。</summary>
+    private SupervisorSession? CreateSupervisor(ServerConfig server, string game, string goal, CancellationToken token)
+    {
+        if (_advisor is null || _search is null || _memory is null)
+        {
+            return null;
+        }
+
+        var reasoning = server.Mode == ModelMode.Reasoning;
+        var replan = reasoning && server.Values["advisor_replan_v1"]?.GetValue<bool>() == true;
+        var append = replan || reasoning && server.Values["advisor_text_v1"]?.GetValue<bool>() == true;
+        var context = new SupervisorContext(_advisor, _search, _memory, _clock, game, goal, append, replan, token);
+        lock (_lock)
+        {
+            return _supervisor = new SupervisorSession(context, _supervisorSettings!);
+        }
     }
 
     /// <summary>服务端报告的整数字段，不是整数时为 null（只用于界面显示）。</summary>
