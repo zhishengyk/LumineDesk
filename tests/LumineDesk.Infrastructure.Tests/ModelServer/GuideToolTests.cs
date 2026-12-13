@@ -555,6 +555,42 @@ public sealed class GuideToolTests
         Assert.Empty(result.Hint);
     }
 
+    /// <summary>记录和纠偏共用步骤原文。观察即使夹带操作字段也不提交、不暂停、不重规划。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ObservationAndCorrectionUseVisibleStepText(bool correct)
+    {
+        var name = correct ? "send_to_lumine" : "record_observation";
+        var reply = Call(name, new
+        {
+            taskUpdate = new { stepText = "Enter vault", task = "All missions", reason = "Log" },
+            message = "Walk", expected = "Inside", replan = true, seconds = 90,
+            state = "progress", goalChange = "Gate opened", evidence = "Open gate", stepMemory = "Found key",
+            nextObservationSeconds = 4, reviewHoldSeconds = 5,
+        });
+        var handler = new StubHandler().Json("/v1/chat/completions", reply);
+        _settings.AllowTimedWait = true;
+        using var http = new AdvisorHttp(handler);
+        var result = await new AdvisorModel(http).AssessAsync(_settings, new("game", "All missions", [1]), default);
+        Assert.Equal(new TaskUpdate("Enter vault", "Log"), result.TaskUpdate);
+        Assert.Equal("Found key", result.StepMemory);
+        Assert.Equal("progress", result.State);
+        Assert.Equal(4, result.NextObservationSeconds);
+        Assert.Equal(correct ? "Walk" : "", result.Hint);
+        Assert.Equal(correct, result.Replan);
+        Assert.Null(result.WaitSeconds);
+        Assert.Equal(correct ? 5d : (double?)null, result.ReviewHoldSeconds);
+        var schemas = JsonNode.Parse(Assert.Single(handler.Requests).Body)!["tools"]!.AsArray();
+        var fields = schemas.Single(t => t!["function"]!["name"]!.ToString() == name)!
+            ["function"]!["parameters"]!["properties"]!.AsObject();
+        Assert.Equal(correct, fields.ContainsKey("message"));
+        Assert.Equal(correct, fields.ContainsKey("replan"));
+        Assert.Equal(correct, fields.ContainsKey("reviewHoldSeconds"));
+        Assert.NotNull(fields["taskUpdate"]!["properties"]!["stepText"]);
+        Assert.Null(fields["taskUpdate"]!["properties"]!["task"]);
+    }
+
     /// <summary>观察与显式发送共享任务字段，模型收到的用户原始目标保持不变。</summary>
     [Theory]
     [InlineData(false)]

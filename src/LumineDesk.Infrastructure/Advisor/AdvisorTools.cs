@@ -197,17 +197,17 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>显式提交模型自己编写的游戏内消息，结束本轮观察。</summary>
     private static readonly JsonNode Send = JsonNode.Parse("""
         {"type":"function","function":{"name":"send_to_lumine",
-        "description":"Finish this turn and submit your own in-game message to Lumine2 after the image. Call alone. A plan, observation or taskUpdate does not ask Lumine2 to act. Delivery depends on the current scene and service capability.",
+        "description":"Correct stalled or off-course play with a new in-game instruction. Call alone. By default this interrupts the current plan. Use record_observation for normal progress.",
         "parameters":{"type":"object","properties":{
           "message":{"type":"string","minLength":1,"description":"Brief next action for the current scene and its visible result."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
           "stepMemory":{"type":"string","description":"Replace your short record of verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
           "goalChange":{"type":"string","description":"Visible change toward the goal for progress or completion."},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
-            "properties":{"task":{"type":"string","description":"Verbatim task tracker or journal text. Put inferences in plan. Empty to clear on completion."},
+            "properties":{"stepText":{"type":"string","description":"Copy the visible tracker or journal step verbatim. Exclude the user goal, notifications and distances. Empty to clear on completion."},
             "prerequisite":{"type":"string","description":"Separate blocking requirement and its current step. Empty when resolved."},
             "reason":{"type":"string","description":"Visible evidence linking the change to the user's goal."}},
-            "required":["task","reason"],"additionalProperties":false},
+            "required":["stepText","reason"],"additionalProperties":false},
           "sourceIds":{"type":"array","items":{"type":"integer","minimum":1},"description":"Only sources used in this recommendation."},
           "sourceEvidence":{"type":"array","description":"Brief exact supporting text from each used source.",
             "items":{"type":"object","properties":{"sourceId":{"type":"integer","minimum":1},"quote":{"type":"string"}},
@@ -216,6 +216,25 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
           "nextRead":{"type":"array","items":{"type":"object"}},"nextObservationSeconds":{"type":"number","minimum":0}
         },"required":["message"],"additionalProperties":false}}}
         """)!;
+
+    /// <summary>先展示不影响游戏操作的结束方式，工具选择仍由模型决定。</summary>
+    private static readonly JsonNode Observe = ObservationSchema();
+
+    /// <summary>沿用同一套观察字段，去掉建议文本、执行结果预期和重新规划参数。</summary>
+    private static JsonNode ObservationSchema()
+    {
+        var tool = Send.DeepClone();
+        var function = tool["function"]!;
+        function["name"] = "record_observation";
+        function["description"] = "Record evidence and finish without interrupting play. Call alone when play is on track, including when the last action is already working.";
+        var parameters = function["parameters"]!.AsObject();
+        parameters.Remove("required");
+        var fields = parameters["properties"]!.AsObject();
+        fields.Remove("message");
+        fields.Remove("replan");
+        fields.Remove("expected");
+        return tool;
+    }
 
     /// <summary>仅按已选游戏检索，空查询可以发现条目编号。</summary>
     private static readonly JsonNode LocalSearch = JsonNode.Parse("""
@@ -261,6 +280,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 yield return ForgetImage;
             }
         }
+        yield return Observe;
         if (settings.Enabled && settings.AllowTimedWait && input.CanAppend)
         {
             yield return TimedWait;
@@ -301,10 +321,13 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
 
+    /// <summary>当前工具与检索使用相同的步骤原文字段，仍接受旧模型报告中的 task。</summary>
+    private sealed record StepReport(string? StepText, string? Reason, string? Prerequisite, string? Task);
+
     /// <summary>允许模型自行决定下一次唤醒时间和预读。</summary>
     private sealed record Report(string? Message, string? State, string? Objective, string? Evidence,
         string? Plan, string? Expected, string? Outcome, bool? Replan, HistoryRead[]? NextRead,
-        double? NextObservationSeconds, TaskUpdate? TaskUpdate, int[]? SourceIds, Excerpt[]? SourceEvidence,
+        double? NextObservationSeconds, StepReport? TaskUpdate, int[]? SourceIds, Excerpt[]? SourceEvidence,
         string? GoalChange, double? ReviewHoldSeconds, string? StepMemory);
 
     /// <summary>模型给出的单个来源编号和原文，必须与本轮已返回的数据核对。</summary>
@@ -338,7 +361,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         var reviewHoldSeconds = send && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
             value.NextObservationSeconds is >= 0 and < double.PositiveInfinity &&
             value.ReviewHoldSeconds is > 0 and < double.PositiveInfinity ? value.ReviewHoldSeconds : null;
-        var update = value.TaskUpdate is { Task: not null } change && !string.IsNullOrWhiteSpace(change.Reason) ? change : null;
+        var update = value.TaskUpdate is { } change && (change.StepText ?? change.Task) is { } step &&
+            !string.IsNullOrWhiteSpace(change.Reason) ? new TaskUpdate(step, change.Reason, change.Prerequisite) : null;
         var adopted = value.SourceIds?.Where(id => id > 0 && id <= _sources.Count).Distinct().ToArray();
         var citations = adopted?.Select(id => Check(id, value.SourceEvidence)).ToArray();
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
@@ -346,7 +370,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             goalChange, reviewHoldSeconds });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
-            value.Replan ?? true, _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
+            send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
             Lookup: _lookup, StepMemory: value.StepMemory);
     }
@@ -393,6 +417,11 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 {
                     if (requests.Length == 1) return RequestWait(args);
                     content = "Not scheduled. Review the results and call wait_in_game separately if needed.";
+                }
+                else if (call.function.name == "record_observation")
+                {
+                    if (requests.Length == 1) return Finish(args);
+                    content = "Not recorded. Review the results and call record_observation separately if desired.";
                 }
                 else if (call.function.name == "send_to_lumine")
                 {
