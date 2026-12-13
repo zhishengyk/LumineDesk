@@ -200,6 +200,21 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         "parameters":{"type":"object","properties":{},"additionalProperties":false}}}
         """)!;
 
+    /// <summary>仅在本轮具备权限和能力时公开取图等待，调用分发也核实同一条件。</summary>
+    private bool CanInspect => settings.Enabled && settings.AllowTimedWait && input.CanAppend &&
+        input.Refresh is not null && input.RefreshWithHold is not null;
+
+    /// <summary>允许助手在瞬时界面上暂时释放输入。不改变普通刷新或检索时的自动刷新。</summary>
+    private JsonNode RefreshOptions()
+    {
+        if (!CanInspect) return Refresh;
+        var tool = Refresh.DeepClone();
+        tool["function"]!["parameters"]!["properties"]!["holdSeconds"] = JsonNode.Parse("""
+            {"type":"number","minimum":0,"description":"Optional. If the scene changes before advice arrives, pause inputs now and inspect a fresh frame. Gameplay continues. Budget for your response using previousReviewSeconds. Input resumes on response, error or expiry. Zero releases this inspection only."}
+            """);
+        return tool;
+    }
+
     /// <summary>只在用户显式允许时公开。与安排下次观察的时间分开。</summary>
     private static readonly JsonNode TimedWait = JsonNode.Parse("""
         {"type":"function","function":{"name":"wait_in_game",
@@ -280,7 +295,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     public IEnumerable<JsonNode> Schemas()
     {
         if (_history is not null) yield return HistoryTools.Schema;
-        if (input.Refresh is not null) yield return Refresh;
+        if (input.Refresh is not null) yield return RefreshOptions();
         if (IsLibrary)
         {
             yield return LocalSearch;
@@ -492,15 +507,20 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     }
 
     /// <summary>搜索、读页和回看历史期间游戏持续进行。用新帧和期间的决策重新核对进度。</summary>
-    private async Task<string> RefreshAsync(List<object> images, CancellationToken token)
+    private async Task<string> RefreshAsync(List<object> images, CancellationToken token, double? holdSeconds = null)
     {
-        var view = await input.Refresh!(token).ConfigureAwait(false);
+        if (holdSeconds is { } seconds && (!CanInspect || !double.IsFinite(seconds) || seconds < 0))
+            throw new ArgumentException("Inspection hold is unavailable or invalid.");
+        var view = holdSeconds is { } duration
+            ? await input.RefreshWithHold!(duration, token).ConfigureAwait(false)
+            : await input.Refresh!(token).ConfigureAwait(false);
         var count = view.History.Index.Decisions.Count - _seen;
         var delta = count > 0 ? view.History.Read(new("decisions", count)).Decisions : [];
         _frame = view.FrameId;
         _priorReads += _history?.Reads ?? 0;
         _history = new(view.History);
-        Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId,
+        Log("current_frame", new { view.At, holdSeconds, view.HoldRemainingSeconds,
+            decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId,
             comparisonFrame = view.History.Comparison?.Earlier.Id, comparisonSeconds = view.History.Comparison?.ElapsedSeconds });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
             keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At),
@@ -510,7 +530,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
         images.Add(HistoryTools.Image(view.Jpeg));
         AppendRecentKeys(images, view.History, view.FrameId);
-        return JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index }, Json);
+        return JsonSerializer.Serialize(new { view.FrameId, view.At, view.HoldRemainingSeconds, history = view.History.Index }, Json);
     }
 
     /// <summary>正常检索保持服务优先级。复用仅返回同一任务的公开结果，取消时不进入回退。</summary>
@@ -621,7 +641,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 });
                 return historyText;
             case "current_frame":
-                return await RefreshAsync(images, token).ConfigureAwait(false);
+                return await RefreshAsync(images, token, args["holdSeconds"]?.GetValue<double>()).ConfigureAwait(false);
             case "list_search_engines":
                 var engines = await input.Search!.EnginesAsync(settings, token).ConfigureAwait(false);
                 Log("search_engines", new { total = engines.Length, configured = engines.Count(e => e.Configured) });

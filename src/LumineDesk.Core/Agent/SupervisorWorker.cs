@@ -132,14 +132,21 @@ internal sealed class SupervisorWorker
     /// <summary>仅在建议通过场景校验后写入。使用单调时间，不受系统时间校正影响。</summary>
     private volatile WaitWindow? _wait;
 
+    /// <summary>助手明确要求停下并取新图时的临时等待。与已交接的普通等待和复查独立。</summary>
+    private volatile WaitWindow? _inspection;
+
     /// <summary>工作者取消或计时到期后，下一帧立即回到正常推理。</summary>
     internal double WaitRemainingSeconds
     {
         get
         {
-            if (_stop.IsCancellationRequested || _wait is not { } window) return 0;
+            if (_stop.IsCancellationRequested) return 0;
+            var window = _wait;
+            var inspection = _inspection;
+            if (window is null && inspection is null) return 0;
             var now = _context.Clock.Now;
-            return now < window.Start ? 0 : Math.Max(0, window.End - now);
+            var remaining = window is not null && now >= window.Start ? window.End - now : 0;
+            return Math.Max(0, Math.Max(remaining, inspection is null ? 0 : inspection.End - now));
         }
     }
 
@@ -190,6 +197,8 @@ internal sealed class SupervisorWorker
             return null;
         }
         _probeBytes = 0;
+        // 本轮已经交给推理线程处理。即便校验失败也要恢复，后续的等待由新请求单独设置。
+        _inspection = null;
         if (signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
         {
             ticket.Receipt.TrySetResult((sample, "画面签名不可用，建议未送达。"));
@@ -299,6 +308,7 @@ internal sealed class SupervisorWorker
                 }
                 finally
                 {
+                    _inspection = null;
                     // 交接后有可能已经安排了下一次复查。只释放进入本轮时的复查，保留新的计时和普通等待。
                     if (prior is { ForReview: true } && ReferenceEquals(prior, _wait)) _wait = null;
                 }
@@ -333,7 +343,19 @@ internal sealed class SupervisorWorker
             Volatile.Write(ref _sampleRequested, 1);
             frame = await _frames.Reader.ReadAsync(cancel).ConfigureAwait(false);
             snapshot = History.Snapshot(history, frame.Id, first, frame.At);
-            return new(frame.Jpeg, frame.Id, frame.At, snapshot, _recall.Find(frame.Signature, frame.At, history));
+            return new(frame.Jpeg, frame.Id, frame.At, snapshot, _recall.Find(frame.Signature, frame.At, history),
+                _inspection is { } active ? Math.Max(0, active.End - _context.Clock.Now) : null);
+        }
+
+        // 只停本局输入并读新图，不携带旧画面上的任何操作。时限从工具调用时开始。
+        Task<AdvisorView> RefreshWithHold(double seconds, CancellationToken cancel)
+        {
+            token.ThrowIfCancellationRequested();
+            cancel.ThrowIfCancellationRequested();
+            var now = _context.Clock.Now;
+            if (seconds < 0 || !double.IsFinite(now + seconds)) throw new ArgumentOutOfRangeException(nameof(seconds));
+            _inspection = seconds == 0 ? null : new(now, now + seconds);
+            return Refresh(cancel);
         }
 
         var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, snapshot,
@@ -346,7 +368,7 @@ internal sealed class SupervisorWorker
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
-            _previousReviewSeconds);
+            _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null);
         var started = _context.Clock.Now;
         var result = await _context.Model.AssessAsync(_settings, input, token);
         _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);

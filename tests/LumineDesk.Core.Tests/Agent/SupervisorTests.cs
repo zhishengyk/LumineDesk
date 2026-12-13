@@ -373,6 +373,84 @@ public sealed class SupervisorTests
         Assert.Equal("undelivered", fake.LastInput.PreviousObservation!.State);
     }
 
+    /// <summary>取图时明确申请临时等待。复查的场景可与初始场景不同，回复、出错或超时即恢复。</summary>
+    [Theory]
+    [InlineData("observe")]
+    [InlineData("deliver")]
+    [InlineData("stale")]
+    [InlineData("error")]
+    [InlineData("expired")]
+    [InlineData("release")]
+    public async Task InspectionUsesFreshSceneAndReleasesInputs(string mode)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new Replay { Gate = gate, Answer = mode is "deliver" or "stale" ? Stuck : Stuck with { Hint = "" } };
+        fake.Options.AllowTimedWait = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [5], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            var inspect = fake.LastInput!.RefreshWithHold!;
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            var refresh = inspect(14, default);
+            Assert.Equal(14, worker.WaitRemainingSeconds);
+            fake.Now = 2;
+            worker.Offer([2], [235], 2);
+            var view = await refresh.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(2, view.FrameId);
+            Assert.Equal(12, view.HoldRemainingSeconds);
+            fake.Now = mode == "expired" ? 20 : 6;
+            Assert.Equal(mode == "expired" ? 0 : 8, worker.WaitRemainingSeconds);
+            if (mode == "release")
+            {
+                refresh = inspect(0, default);
+                worker.Offer([3], [235], 3);
+                await refresh.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(0, worker.WaitRemainingSeconds);
+            }
+            if (mode == "error") gate.SetException(new InvalidOperationException("offline"));
+            else gate.SetResult();
+            await WaitUntil(() => worker.NeedsFrame);
+            if (mode is "deliver" or "stale")
+            {
+                var hint = worker.Offer([4], [mode == "stale" ? 5 : 232], 4);
+                Assert.Equal(mode == "deliver", hint is not null);
+                if (hint is not null) worker.Acknowledge(hint);
+            }
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>未开放定时等待或只能观察时，模型无法获得临时等待接口。</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task InspectionRequiresExplicitAccess(bool enabled, bool append)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "" } };
+        fake.Options.AllowTimedWait = enabled;
+        var worker = new SupervisorWorker(fake.Context(append), fake.Options);
+        try
+        {
+            worker.Offer([1], [10], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            Assert.NotNull(fake.LastInput!.Refresh);
+            Assert.Null(fake.LastInput.RefreshWithHold);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>完整回复计时排除交接延迟。复查提前结束或报错即恢复，不取消普通等待和后续复查。</summary>
     [Theory]
     [InlineData("observed")]

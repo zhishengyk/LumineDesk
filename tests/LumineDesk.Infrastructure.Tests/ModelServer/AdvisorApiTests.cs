@@ -125,6 +125,54 @@ public sealed class AdvisorApiTests
         Assert.Contains("操作 20 按下 x 后", reply[2]!["content"]![2]!["text"]!.GetValue<string>());
     }
 
+    /// <summary>等待参数需要用户许可和本轮能力。无参数或自动刷新绝不引发暂停，越权请求不调用取图等待。</summary>
+    [Theory]
+    [InlineData(true, true, true, "current_frame", "12", 1, 0)]
+    [InlineData(true, true, true, "current_frame", "0", 1, 0)]
+    [InlineData(true, true, true, "current_frame", null, 0, 1)]
+    [InlineData(true, true, true, "read_history", null, 0, 1)]
+    [InlineData(true, true, true, "current_frame", "-1", 0, 0)]
+    [InlineData(false, true, true, "current_frame", "5", 0, 0)]
+    [InlineData(true, false, true, "current_frame", "5", 0, 0)]
+    [InlineData(true, true, false, "current_frame", "5", 0, 0)]
+    public async Task OnlyExplicitFrameRequestsCanAskForAReviewHold(bool allow, bool append, bool available,
+        string tool, string? duration, int expectedHolds, int expectedRefreshes)
+    {
+        var history = new History();
+        var held = new List<double>();
+        var refreshed = 0;
+        Task<AdvisorView> Inspect(double seconds, CancellationToken _)
+        {
+            held.Add(seconds);
+            return Task.FromResult(new AdvisorView([5], 100, 8, history, HoldRemainingSeconds: seconds));
+        }
+        _options.AllowTimedWait = allow;
+        var tools = new AdvisorTools(_options, new("game", "goal", [1], history,
+            Refresh: _ => Task.FromResult(new AdvisorView([5], 99 + ++refreshed, 8, history)), CanAppend: append,
+            PreviousObservation: new("", "Changed", "", "", "", "unknown", "undelivered"),
+            RefreshWithHold: available ? Inspect : null));
+        var enabled = allow && append && available;
+        var schema = tools.Schemas().Single(t => t["function"]!["name"]!.ToString() == "current_frame");
+        Assert.Equal(enabled, schema.ToString().Contains("holdSeconds"));
+        Assert.Equal(enabled, tools.FrameReview.Contains("holdSeconds"));
+        var arguments = tool == "read_history" ? """{"kind":"frames","count":1}""" :
+            duration is null ? "{}" : "{\"holdSeconds\":" + duration + "}";
+        var calls = new JsonArray(new JsonObject
+        {
+            ["id"] = "frame", ["function"] = new JsonObject { ["name"] = tool, ["arguments"] = arguments },
+        });
+        var messages = new List<object>();
+        Assert.Null(await tools.RespondAsync(calls, messages, default));
+        Assert.Equal(expectedRefreshes, refreshed);
+        Assert.Equal(expectedHolds, held.Count);
+        if (held.Count > 0)
+        {
+            Assert.Equal(double.Parse(duration!, System.Globalization.CultureInfo.InvariantCulture), held[0]);
+            var body = JsonNode.Parse(JsonSerializer.Serialize(messages))![1]!["content"]!.GetValue<string>();
+            Assert.Equal(held[0], JsonNode.Parse(body)!["holdRemainingSeconds"]!.GetValue<double>());
+        }
+    }
+
     /// <summary>历史图片之后补充实时图，同批只在最后一次读图后补一次。显式刷新后的文字查询不引发重复刷新。</summary>
     [Theory]
     [InlineData("frames", 1, 1)]

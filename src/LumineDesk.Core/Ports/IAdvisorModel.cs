@@ -12,7 +12,7 @@ public interface IAdvisorModel
     Task<bool> ProbeAsync(SupervisorSettings options, CancellationToken token);
 }
 
-/// <summary>单次观察的只读输入。PreviousReviewSeconds 是上次完整观察的耗时，含工具调用，不含采样间隔和交接等待。</summary>
+/// <summary>单次观察的输入。PreviousReviewSeconds 是上次观察耗时。仅启用定时等待时可以申请暂停输入并刷新画面。</summary>
 public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdvisorHistory? History = null,
     HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, IGuideSearch? Search = null,
     Func<CancellationToken, Task<AdvisorView>>? Refresh = null, bool CanAppend = true, bool CanReplan = true,
@@ -22,7 +22,8 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null,
     TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
     GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0,
-    SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null, double? PreviousReviewSeconds = null);
+    SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null, double? PreviousReviewSeconds = null,
+    Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null);
 
 /// <summary>其他运行中进入某一步时记录的任务原文和当时的依据，不代表本局已确认。</summary>
 public sealed record PriorStep(string StepText, string Reason, double At);
@@ -53,9 +54,9 @@ public sealed record TaskOrigin(int FrameId, double At, string Evidence);
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);
 
-/// <summary>模型主动更新的画面和同一时刻的历史目录。</summary>
+/// <summary>模型主动更新的画面和同一时刻的历史目录。取图等待只报告本轮尚余秒数。</summary>
 public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHistory History,
-    EarlierView? ClosestEarlierView = null);
+    EarlierView? ClosestEarlierView = null, double? HoldRemainingSeconds = null);
 
 /// <summary>视觉模型判断的当前阶段、证据、下一步和可验证的结果。</summary>
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,
