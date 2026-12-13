@@ -67,6 +67,7 @@ internal sealed partial class AdvisorTools
             var notice = CanInspect && input.PreviousObservation?.State is "undelivered" or "blocked"
                 ? "界面变化快时可用 current_frame(holdSeconds=秒数) 暂停输入取新图，回复即恢复。口头要求停下无法确保等待。\n" : "";
             if (StepPassages is not { } passages) return notice + Review;
+            if (input.LastStepSearch?.Returned == 0) notice += "上次刷新失败，沿用本步先前命中的小节。\n";
             var entries = passages.Select((p, i) => new
             {
                 sectionId = i + 1, p.Title, p.Text, p.Exact, imageIds = p.Figures?.Keys,
@@ -90,6 +91,7 @@ internal sealed partial class AdvisorTools
             "上次追踪（本局待核实）" + JsonSerializer.Serialize(prior, Json) +
             "。先用 site_search 按步骤原文和任务名查攻略，对照当前画面，吻合再用 taskUpdate 追踪。",
         null => "目标不清时先核对游戏任务日志。新步骤可用 site_search 查站内攻略。",
+        { Returned: 0, Passages.Length: > 0 } => "站点刷新失败，已保留本步先前命中的小节。",
         { Returned: 0 } => "上次站内无结果，可换任务名或指定站点。",
         { TitleOrSnippetMatches: 0 } => "上次摘要未逐字命中，核对任务原文。",
         _ => "",
@@ -140,6 +142,7 @@ internal sealed partial class AdvisorTools
         if (!GuideSearch.IsPublicQuery(new(keyword + " " + step)) || query.Count <= 0 || query.Page <= 0)
             return "Use public game terms, a positive page and a positive count.";
         _webCalls++;
+        var previous = _lookup ?? _viewedPassages ?? input.LastStepSearch;
         if (!isTopic)
         {
             _lookup = new(keyword, step, null, null, false, Match: _lookup?.Match);
@@ -169,18 +172,28 @@ internal sealed partial class AdvisorTools
             .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet,
                 a.RelatedLine is null, a.SectionFigures, Following: a.Following))
             .ToArray() : [];
+        // 只在原步骤、原关键词的站点故障时保留最近收据。新来源和命中数始终只统计本次返回。
+        var retained = keep && !isTopic && results.Length == 0 &&
+            (response.WikiStatus == "unavailable" || response.ForumStatus == "unavailable") &&
+            !string.IsNullOrWhiteSpace(step) && step == input.TrackedTask &&
+            previous is { Passages.Length: > 0 } && previous.StepText == step &&
+            string.Equals(previous.Query, keyword, StringComparison.OrdinalIgnoreCase) ? previous : null;
+        var retainedSections = retained?.Passages?.Length ?? 0;
         if (!isTopic && _lookup is not null)
             _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
-                Match = response.Match ?? _lookup.Match, Passages = sections.Length > 0 ? sections : null };
+                Match = response.Match ?? retained?.Match ?? _lookup.Match,
+                Passages = sections.Length > 0 ? sections : retained?.Passages };
         Log("site_search", new { response.WikiStatus, response.ForumStatus, isTopic, linkedSeries = response.Series != null,
-            matchingSections = sections.Length, topicMatches,
+            matchingSections = sections.Length, retainedSections, topicMatches,
             sectionImages = sections.Sum(s => s.Figures?.Count ?? 0),
             response.Match?.Basis, response.Match?.StepCandidates,
             related = results.Count(r => r.RelatedLine is not null),
             returned = results.Length, matches, sources = results.Select(r => new { r.sourceId, r.Via, r.containsStep }) });
         return JsonSerializer.Serialize(new { response.WikiStatus, response.ForumStatus, response.Series, topicMatches,
             wikiTitle = response.Match?.Title, response.Match?.Basis, response.Match?.StepCandidates,
-            review = topicMatches == 0 && (response.ForumStatus is "ok" or "empty" || response.WikiStatus is "ok" or "empty")
+            retainedSections,
+            review = retainedSections > 0 ? "站点刷新失败，保留本步先前命中的小节。本次没有新来源。"
+                : topicMatches == 0 && (response.ForumStatus is "ok" or "empty" || response.WikiStatus is "ok" or "empty")
                 ? "标题和摘要未命中全部关键词。可缩短为目标名和动词，省略上级地点。"
                 : response.Match is { StepCandidates: > 1 }
                     ? "Several pages share this step. Check the quest title or use query to select a different one." : null,
@@ -217,10 +230,12 @@ internal sealed partial class AdvisorTools
         {
             var slot = section.GetValue<int>();
             var figure = args["imageId"]?.GetValue<int>() ?? 0;
-            if (args["sourceId"] is not null || StepPassages is not { } passages || _lookup is not null ||
+            // 只有本帧列出的编号可用。刷新失败沿用相同快照，成功替换后旧编号立即失效。
+            if (args["sourceId"] is not null || (_viewedPassages?.Passages ?? StepPassages) is not { } passages ||
+                (_lookup is not null && !ReferenceEquals(_lookup.Passages, passages)) ||
                 slot < 1 || slot > passages.Length)
                 return "Use a listed sectionId and imageId from the current frame, or a sourceId after a new search.";
-            var current = (_viewedPassages?.Passages ?? passages)[slot - 1];
+            var current = passages[slot - 1];
             if (args["imageId"] is null)
             {
                 Log("section_read", new { sectionId = slot, hasFollowing = current.Following is not null });
@@ -232,11 +247,12 @@ internal sealed partial class AdvisorTools
             if (selected is null) return "Use a listed imageId from this section.";
             _webCalls++;
             var photo = await selected.Read(token).ConfigureAwait(false);
-            var updated = (_viewedPassages?.Passages ?? passages).ToArray();
+            var updated = passages.ToArray();
             var counts = current.ImageReads is { } prior ? new Dictionary<int, int>(prior) : [];
             counts[figure] = counts.GetValueOrDefault(figure) + 1;
             updated[slot - 1] = current with { ImageReads = counts };
-            _viewedPassages = input.LastStepSearch! with { Passages = updated };
+            _viewedPassages = (_lookup ?? input.LastStepSearch!) with { Passages = updated };
+            if (_lookup is not null) _lookup = _viewedPassages;
             images.Add(GuideLabel($"sectionId {slot}", figure, selected.Caption));
             images.Add(PublicImage(photo));
             Log("image_read", new { call = _webCalls, sectionId = slot, imageId = figure, photo.MediaType,

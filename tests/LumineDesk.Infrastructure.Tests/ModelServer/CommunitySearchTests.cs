@@ -10,6 +10,89 @@ namespace LumineDesk.Infrastructure.Tests.ModelServer;
 /// <summary>在本地模拟公开站点和助手模型，覆盖联查、独立失败和按编号阅读。</summary>
 public sealed class CommunitySearchTests
 {
+    /// <summary>模拟已看到小节的下一轮，读图与多次刷新交错时应保留本帧的编号和计数。</summary>
+    [Fact]
+    public async Task UnavailableSiteKeepsTheSameStepWithoutClaimingNewHits()
+    {
+        var handler = new StubHandler().Throw(Wiki, new HttpRequestException());
+        using var http = new AdvisorHttp(handler);
+        var figures = new Dictionary<int, GuideFigure>
+        {
+            [1] = new("first", _ => Task.FromResult(new GuideImage("image/png", [1, 2, 3]))),
+        };
+        var match = new SiteMatch("Gate", "Chapter", "title", 1);
+        var prior = new GuideLookup("Gate", "Hall", 1, 1, false, Match: match,
+            Passages: [new("Guide", "Hall clue", true, figures)]);
+        var input = new AdvisorInput("demo", "goal", [1], Search: new GuideSearch(http),
+            TrackedTask: "Hall", LastStepSearch: prior);
+        var tools = new AdvisorTools(_settings, input);
+        var read = Tool("site_read", new { sectionId = 1, imageId = 1 });
+        var refresh = Tool("site_search", new { site = "bwiki", stepText = "Hall", query = "gate" });
+        await tools.RespondAsync(read, [], default);
+        var messages = new List<object>();
+        await tools.RespondAsync(refresh, messages, default);
+        var reply = JsonNode.Parse(JsonSerializer.Serialize(messages.Last()))!["content"]!.GetValue<string>();
+        var result = JsonNode.Parse(reply)!;
+        Assert.Equal("unavailable", result["wikiStatus"]!.GetValue<string>());
+        Assert.Empty(result["results"]!.AsArray());
+        Assert.Equal(1, result["retainedSections"]!.GetValue<int>());
+        await tools.RespondAsync(read, [], default);
+        await tools.RespondAsync(refresh, [], default);
+        var receipt = tools.Finish(new()).Lookup!;
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(0, receipt.Returned);
+        Assert.Equal(0, receipt.TitleOrSnippetMatches);
+        Assert.Same(match, receipt.Match);
+        Assert.Equal(2, Assert.Single(receipt.Passages!).ImageReads![1]);
+        Assert.Null(prior.Passages![0].ImageReads);
+        var next = new AdvisorTools(_settings, input with { LastStepSearch = receipt });
+        Assert.Contains("刷新失败", next.FrameReview);
+        Assert.Contains("Hall clue", next.FrameReview);
+        Assert.DoesNotContain("Hall clue", JsonSerializer.Serialize(receipt, AdvisorTools.Json));
+        handler.Json(Wiki, """{"query":{"search":[]}}""");
+        await next.RespondAsync(refresh, [], default);
+        Assert.Null(next.Finish(new()).Lookup!.Passages);
+    }
+
+    /// <summary>不同任务、不同关键词、不再追踪及主动放弃资料都不能借故障恢复旧小节。</summary>
+    [Theory]
+    [InlineData("Other", "Hall", "Hall", true)]
+    [InlineData("Gate", "Next", "Next", true)]
+    [InlineData("Gate", "Hall", "Next", true)]
+    [InlineData("Gate", "Hall", "", true)]
+    [InlineData("Gate", "Hall", "Hall", false)]
+    public async Task FailedRefreshDoesNotReviveUnrelatedPassages(string query, string stepText, string tracked, bool keepForStep)
+    {
+        using var http = new AdvisorHttp(new StubHandler().Throw(Forum, new HttpRequestException()));
+        var prior = new GuideLookup("Gate", "Hall", 1, 1, false, Passages: [new("Guide", "Old", true)]);
+        var input = new AdvisorInput("demo", "goal", [1], Search: new GuideSearch(http),
+            TrackedTask: tracked, LastStepSearch: prior);
+        var tools = new AdvisorTools(_settings, input);
+        await tools.RespondAsync(Tool("site_search", new { site = "miyoushe", query, stepText, keepForStep }), [], default);
+        Assert.Null(tools.Finish(new()).Lookup!.Passages);
+        await tools.RespondAsync(Tool("site_search", new { site = "miyoushe", query = "Gate", stepText = "Hall" }), [], default);
+        Assert.Null(tools.Finish(new()).Lookup!.Passages);
+    }
+
+    /// <summary>本轮先查到新资料又刷新失败，仍须等下一帧列出新编号才能按小节读取。</summary>
+    [Fact]
+    public async Task NewSectionsKeptAfterFailureDoNotReuseAnOldSectionNumber()
+    {
+        var handler = Responses();
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http), TrackedTask: "查看石门",
+            LastStepSearch: new("", "查看石门", 1, 1, false, Passages: [new("Old", "Old clue", true)]));
+        var tools = new AdvisorTools(_settings, input);
+        await tools.RespondAsync(Tool("site_search", new { stepText = "查看石门" }), [], default);
+        handler.Throw(Wiki, new HttpRequestException());
+        await tools.RespondAsync(Tool("site_search", new { site = "bwiki", stepText = "查看石门" }), [], default);
+        var messages = new List<object>();
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1 }), messages, default);
+        Assert.Contains("Use a listed sectionId", JsonSerializer.Serialize(messages));
+        var receipt = tools.Finish(new()).Lookup!;
+        Assert.Contains("先看指示灯", Assert.Single(receipt.Passages!).Text);
+    }
+
     /// <summary>没有本地资料路径，也没有外部插件配置。</summary>
     private readonly SupervisorSettings _settings = new()
     {
