@@ -24,6 +24,8 @@ LumineDesk 是 Lumine2 的 Windows 桌面客户端，可以让 AI 协助推进�
 - 「联网搜索攻略」默认关闭。开启后，模型可以主动调用 `web_search`，决定搜索词、数量和是否继续检索。本轮返回的结果可供模型处理。只有模型显式调用 `send_to_lumine` 时才提交它写的消息。模型还能调用 `current_frame` 刷新游戏画面，通过 `nextObservationSeconds` 选择下一次观察间隔。
 - 搜索模式只有三项。**Auto** 先请求模型网关的 [Responses web_search](https://developers.openai.com/api/docs/guides/tools-web-search)，请求失败、没有已完成的检索或没有可用引用时转入 **FreeResearch**。选择 **FreeResearch** 直接调用 DeepSeek Harness 的 [dsh-free-search](https://github.com/DDDMUC/dsh-free-search)。选择**自定义搜索**仅请求填写的 JSON 接口。
 - FreeResearch 需要本机安装 Node.js（测试使用 Windows 标准位置的 Node 24）和 dsh-free-search（测试版本 0.9.99）。默认从 `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-free-search` 加载插件，可用 `DSH_FREE_SEARCH_DIR` 指定可信插件目录。按需使用插件的 research、multi_search 和 web_fetch。网页读取只接受本轮由该插件返回的来源编号。插件可使用本机代理，可能缓存网页。仅使用可信安装，客户端不会自动安装插件。
+- Auto 和 FreeResearch 支持用 `list_search_engines` 查看引擎名和配置条件。助手可用 `web_search.engines` 指定一个或多个引擎，该次查询只走指定来源。自动回退使用免密钥引擎。需要凭据或额外安装的来源，可在启动客户端前单独设置相应环境变量，例如 `LUMINEDESK_SEARCH_BRAVE_API_KEY` 或 `LUMINEDESK_SEARCH_MCP_DEGOOG_INSTANCES`。配置后助手可主动选用该服务，可能产生费用。客户端不会向插件转发模型网关密钥。
+- `savedOnly` 可复用相同目标的本地工具日志中的公开结果，自动搜索失败时也可回退到这些资料。历史结果会标为 `FreeResearchCache`，打开原网页或图片仍需联网。
 - 自定义搜索兼容 [SearXNG](https://docs.searxng.org/dev/search_api.html) 的 GET 地址（如 `https://example.com/search`），参数为 `q`、`format=json`、`pageno` 和可选 `count`。支持 JSON 数组或 `results`、`items` 数组。结果字段为 `title`、`url` 或 `link`、`content` 或 `snippet` 或 `description`。
 - 客户端不设置固定条数、摘录长度或工具轮次。实际返回数量、网页阅读范围和可用上下文受外部服务及本机资源影响，连续调用可能产生费用。插件和自定义接口只接收公开查询参数或所选网页链接。
 - 在推理模式下，仅当 Lumine2 的 `/health` 明确返回 `advisor_replan_v1: true` 或 `advisor_text_v1: true` 时追加一次图后提示，前者还会请求立即重规划。其余服务只在设置面板展示建议。收到建议不代表任务已完成。已经注入服务端历史的提示不会因关掉助手而删除。

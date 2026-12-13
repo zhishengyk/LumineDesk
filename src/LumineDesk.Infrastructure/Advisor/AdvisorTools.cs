@@ -56,6 +56,35 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         },"required":["query"],"additionalProperties":false}}}
         """)!;
 
+    /// <summary>只有可用本地检索记录的任务才提供复用参数。自定义服务的参数保持不变。</summary>
+    private bool CanReuse => CanSearch && settings.Provider is SearchProvider.Auto or SearchProvider.FreeResearch &&
+        trace is not null && input.GuideRuns is { Count: > 0 };
+
+    /// <summary>本机查询已安装插件的引擎，不联网，不返回任何密钥或地址。</summary>
+    private static readonly JsonNode Engines = JsonNode.Parse("""
+        {"type":"function","function":{"name":"list_search_engines",
+        "description":"List installed web engines and setup status. Configured does not guarantee remaining quota.",
+        "parameters":{"type":"object","properties":{},"additionalProperties":false}}}
+        """)!;
+
+    /// <summary>只在副本添加参数，避免多个会话共享可变工具定义。</summary>
+    private JsonNode SearchOptions()
+    {
+        if (settings.Provider == SearchProvider.Custom) return Search;
+        var tool = Search.DeepClone();
+        tool["function"]!["parameters"]!["properties"]!["engines"] = JsonNode.Parse("""
+            {"type":"array","items":{"type":"string"},"minItems":1,
+            "description":"Optional. Search only these configured IDs from list_search_engines, overriding automatic routing and depth."}
+            """);
+        if (!CanReuse) return tool;
+        tool["function"]!["parameters"]!["properties"]!["savedOnly"] = new JsonObject
+        {
+            ["type"] = "boolean",
+            ["description"] = "Search prior public results for this goal without a new web query. FreeResearchCache means saved results, also used if live search fails.",
+        };
+        return tool;
+    }
+
     /// <summary>只允许读取本轮 FreeResearch 检索到的来源，偏移和长度由模型给出。</summary>
     private static readonly JsonNode Fetch = JsonNode.Parse("""
         {"type":"function","function":{"name":"web_fetch",
@@ -122,9 +151,10 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         if (input.Refresh is not null) yield return Refresh;
         if (CanSearch)
         {
-            yield return Search;
+            yield return SearchOptions();
             if (settings.Provider != SearchProvider.Custom)
             {
+                yield return Engines;
                 yield return Fetch;
                 yield return ForgetImage;
             }
@@ -242,6 +272,11 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                     if (call.function.name == "current_frame") reviewedCalls = _webCalls;
                 }
             }
+            catch (PlaceholderPageException) when (!token.IsCancellationRequested)
+            {
+                Log("page_unavailable", new { call = _webCalls, reason = "placeholder" });
+                content = "Only a loading placeholder was returned. No article text was read. Another source may have the full guide.";
+            }
             catch (Exception ex) when (!token.IsCancellationRequested && ex is JsonException or
                 ArgumentException or InvalidOperationException or HttpRequestException or NotSupportedException or TaskCanceledException)
             {
@@ -275,6 +310,31 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         return JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index }, Json);
     }
 
+    /// <summary>正常检索保持服务优先级。复用仅返回同一任务的公开结果，取消时不进入回退。</summary>
+    private async Task<GuideSource[]> SearchAsync(GuideRequest request, string? step, bool savedOnly, CancellationToken token)
+    {
+        if (!CanReuse || request.Engines is not null)
+        {
+            if (savedOnly) throw new ArgumentException("No saved search available.");
+            return await input.Search!.FindAsync(settings, request, token).ConfigureAwait(false);
+        }
+        if (savedOnly) return trace!.FindSaved(input.GuideRuns!, request, step, token);
+        try
+        {
+            var hits = await input.Search!.FindAsync(settings, request, token).ConfigureAwait(false);
+            if (hits.Length > 0) return hits;
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or
+            TaskCanceledException or InvalidOperationException or NotSupportedException or JsonException)
+        {
+            var saved = trace!.FindSaved(input.GuideRuns!, request, step, token);
+            if (saved.Length == 0) throw;
+            Log("search_fallback", new { call = _webCalls, error = ex.GetType().Name, status = (ex as HttpRequestException)?.StatusCode });
+            return saved;
+        }
+        return trace!.FindSaved(input.GuideRuns!, request, step, token);
+    }
+
     /// <summary>只将公开检索参数或已存结果传给外部服务，所有工具结果回到当前对话。</summary>
     private async Task<string> InvokeAsync(string name, JsonObject args, List<object> images, CancellationToken token)
     {
@@ -292,6 +352,10 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 return page;
             case "current_frame":
                 return await RefreshAsync(images, token).ConfigureAwait(false);
+            case "list_search_engines":
+                var engines = await input.Search!.EnginesAsync(settings, token).ConfigureAwait(false);
+                Log("search_engines", new { total = engines.Length, configured = engines.Count(e => e.Configured) });
+                return JsonSerializer.Serialize(engines, Json);
             case "web_search":
                 var request = args.Deserialize<GuideRequest>(Json) ?? throw new JsonException();
                 var step = args["stepText"]?.GetValue<string>()?.Trim();
@@ -301,8 +365,9 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                     return "Only public game search terms and positive counts are accepted.";
                 }
                 _webCalls++;
-                Log("web_search", new { call = _webCalls, request, stepText = step });
-                var hits = await input.Search!.FindAsync(settings, request, token).ConfigureAwait(false);
+                var savedOnly = args["savedOnly"]?.GetValue<bool>() ?? false;
+                Log("web_search", new { call = _webCalls, request, stepText = step, savedOnly });
+                var hits = await SearchAsync(request, step, savedOnly, token).ConfigureAwait(false);
                 var start = _sources.Count;
                 _sources.AddRange(hits);
                 List<int>? matchingSourceIds = null;
@@ -320,13 +385,13 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 {
                     stepText = step, matchingSourceIds,
                     returned = hits.Length,
-                    results = hits.Select((s, index) => new { sourceId = start + index + 1, s.Title, s.Url, s.Snippet, s.Via, fetchable = s.Via == "FreeResearch" }),
+                    results = hits.Select((s, index) => new { sourceId = start + index + 1, s.Title, s.Url, s.Snippet, s.Via, s.Engine, fetchable = GuideSearch.Fetchable(s) }),
                 };
                 Log("search_results", new { call = _webCalls, matchingSourceIds, results.returned, results.results });
                 return JsonSerializer.Serialize(results, Json);
             case "web_fetch":
                 var sourceId = args["sourceId"]?.GetValue<int>() ?? 0;
-                if (sourceId <= 0 || sourceId > _sources.Count || _sources[sourceId - 1].Via != "FreeResearch")
+                if (sourceId <= 0 || sourceId > _sources.Count || !GuideSearch.Fetchable(_sources[sourceId - 1]))
                 {
                     Log("rejected", new { tool = name, sourceId });
                     return "Use a fetchable sourceId from this turn.";

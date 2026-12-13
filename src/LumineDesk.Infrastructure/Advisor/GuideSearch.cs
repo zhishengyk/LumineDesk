@@ -13,6 +13,11 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
     private readonly IFreeResearch _free = freeResearch ?? new FreeResearch();
 
     /// <inheritdoc />
+    public Task<GuideEngine[]> EnginesAsync(SupervisorSettings options, CancellationToken token) =>
+        options.Enabled && options.SearchEnabled && options.Provider is SearchProvider.Auto or SearchProvider.FreeResearch
+            ? _free.EnginesAsync(token) : Task.FromResult(Array.Empty<GuideEngine>());
+
+    /// <inheritdoc />
     public async Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest request, CancellationToken token)
     {
         if (!options.Enabled || !options.SearchEnabled) return [];
@@ -24,6 +29,13 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
             var valid = hits.Where(s => PublicUrl(s.Url)).DistinctBy(s => s.Url)
                 .Select(s => s with { Via = via, Title = string.IsNullOrWhiteSpace(s.Title) ? new Uri(s.Url).Host : s.Title });
             return (request.Count is { } count ? valid.Take(count) : valid).ToArray();
+        }
+
+        if (request.Engines is not null)
+        {
+            if (options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch))
+                throw new ArgumentException("Explicit engines require FreeResearch.");
+            return Results(await _free.SearchAsync(request, token).ConfigureAwait(false), "FreeResearch");
         }
 
         if (options.Provider == SearchProvider.Custom)
@@ -60,14 +72,20 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
         CancellationToken token)
     {
         if (!options.Enabled || !options.SearchEnabled || options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch) ||
-            source.Via != "FreeResearch" || !PublicUrl(source.Url) || offset < 0 || maxCharacters is <= 0)
+            !Fetchable(source) || offset < 0 || maxCharacters is <= 0)
             throw new ArgumentException("Invalid fetch");
         return _free.ReadPageAsync(source.Url, offset, maxCharacters, token);
     }
 
+    /// <summary>本轮检索和本地复用的公开来源共用相同的地址校验。</summary>
+    internal static bool Fetchable(GuideSource source) =>
+        source.Via is "FreeResearch" or "FreeResearchCache" && PublicUrl(source.Url);
+
     /// <summary>验证公开检索参数，不限制搜索词长度和自然语言标点。</summary>
     public static bool IsPublicQuery(GuideRequest request) =>
         !string.IsNullOrWhiteSpace(request.Query) && request.Count is not <= 0 && request.Page is not <= 0 &&
+        (request.Engines is null || (request.Engines.Length > 0 && request.Engines.All(id =>
+            !string.IsNullOrWhiteSpace(id) && Regex.IsMatch(id, @"\A[a-z][a-z0-9_-]*\z")))) &&
         !Regex.IsMatch(request.Query + " " + request.Objective,
             @"(?i)https?://|www\.|[\w.+-]+@[\w.-]+|\b(?:uid|token|password|bearer)\b|api[_ -]?key|\bsk-|账号|密码|密钥|\d{5,}");
 

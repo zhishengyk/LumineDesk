@@ -42,11 +42,19 @@ public sealed class GuideToolTests
         /// <summary>用于验证未选择的插图不会被加载。</summary>
         internal int ImageReads;
 
+        /// <summary>模拟插件的检索额度耗尽，仍允许正常读取文章。</summary>
+        internal bool SearchUnavailable;
+
+        /// <inheritdoc />
+        public Task<GuideEngine[]> EnginesAsync(CancellationToken token) => Task.FromResult<GuideEngine[]>(
+            [new("test-engine", "keyless", true, []), new("other", "setup", false, ["TEST_INSTANCE"])]);
+
         /// <inheritdoc />
         public Task<GuideSource[]> SearchAsync(GuideRequest request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             Queries.Add(request);
+            if (SearchUnavailable) throw new InvalidOperationException("Unavailable");
             return Task.FromResult(Enumerable.Range(1, request.Count ?? 11)
                 .Select(i => new GuideSource(new string('T', 150), $"https://guide.example/{i}",
                     new string('s', 3000) + "end-of-result")).ToArray());
@@ -67,6 +75,90 @@ public sealed class GuideToolTests
                 ImageReads++;
                 return Task.FromResult(new GuideImage("image/webp", [1, 2, 3]));
             })]);
+    }
+
+    /// <summary>助手可先发现来源，再要求特定检索。明确选源不会请求原生网关或静默改用缓存。</summary>
+    [Fact]
+    public async Task ExplicitEnginesStayWithinSelection()
+    {
+        const string chat = "/v1/chat/completions";
+        var transport = new StubHandler();
+        var plugin = new Plugin();
+        using var http = new AdvisorHttp(transport);
+        var service = new GuideSearch(http, plugin);
+        var input = new AdvisorInput("game", "goal", [1], Search: service);
+        transport.Json(chat, Call("list_search_engines", new { }),
+            configure: _ => transport.Json(chat, Call("web_search", new { query = "route", engines = new[] { "test-engine" }, count = 1 }),
+            configure: _ => transport.Json(chat, Call("send_to_lumine", new { message = "continue" }))));
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        Assert.Equal(3, transport.Requests.Count);
+        Assert.Contains("test-engine", JsonNode.Parse(transport.Requests[1].Body)!.ToString());
+        Assert.Equal("test-engine", Assert.Single(Assert.Single(plugin.Queries).Engines!));
+        Assert.Equal(1, result.SearchCount);
+        Assert.Single(result.Sources!);
+        Assert.False(GuideSearch.IsPublicQuery(new("query", Engines: ["http://example.org"])));
+        Assert.False(GuideSearch.IsPublicQuery(new("query", Engines: [])));
+        _settings.Provider = SearchProvider.Custom;
+        Assert.Empty(await service.EnginesAsync(_settings, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.FindAsync(_settings, new("route", Engines: ["test-engine"]), default));
+        _settings.Provider = SearchProvider.FreeResearch;
+        _settings.SearchEnabled = false;
+        Assert.Empty(await service.EnginesAsync(_settings, default));
+        Assert.Empty(await service.FindAsync(_settings, new("route", Engines: ["test-engine"]), default));
+        Assert.Single(plugin.Queries);
+    }
+
+    /// <summary>按需或在插件故障后复用同一任务的公开资料，使用新的本轮编号读原页。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReuseGuidesWithinScope(bool savedOnly)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var run = Guid.NewGuid();
+            var trace = new AdvisorTrace(folder.FullName);
+            var name = run.ToString("N");
+            var chosen = new GuideSource("关卡 地图", "https://guide.example/guide", "看图", "FreeResearch");
+            trace.Append(name, "turn", 1, "search_results", new { results = new[] {
+                chosen with { Title = "关卡", Url = "https://guide.example/other" },
+                chosen with { Url = "http://127.0.0.1/" }, chosen with { Url = "https://private.example/", Via = "Custom" },
+                chosen with { Url = "https://copy.example/", Via = "FreeResearchCache" }, chosen, chosen,
+            } }, null);
+            File.AppendAllText(Path.Combine(folder.FullName, name + ".jsonl"), "{\"kind\":\"search_results\",");
+            Assert.Empty(trace.FindSaved([Guid.NewGuid()], new("关卡"), null, default));
+            Assert.Empty(trace.FindSaved([run], new("other"), null, default));
+            Assert.Equal(2, trace.FindSaved([run], new("关卡"), null, default).Length);
+            Assert.Throws<OperationCanceledException>(() =>
+                trace.FindSaved([run], new("关卡"), null, new CancellationToken(true)));
+            var plugin = new Plugin { SearchUnavailable = true };
+            const string chat = "/v1/chat/completions";
+            var transport = new StubHandler();
+            _settings.Provider = SearchProvider.FreeResearch;
+            using var http = new AdvisorHttp(transport);
+            var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http, plugin), GuideRuns: [run]);
+            transport.Json(chat, Call("web_search", new { query = "关卡 地图", count = 1, savedOnly }),
+                configure: _ => transport.Json(chat, Call("web_fetch", new { sourceId = 1 }),
+                configure: _ => transport.Json(chat, Call("send_to_lumine", new { message = "continue", sourceIds = new[] { 1 } }))));
+            var result = await new AdvisorModel(http, trace).AssessAsync(_settings, input, default);
+            Assert.Equal(savedOnly ? 0 : 1, plugin.Queries.Count);
+            Assert.Equal(chosen.Url, Assert.Single(plugin.Pages).Item1);
+            Assert.Equal(chosen.Url, Assert.Single(result.Citations!).Url);
+            Assert.Equal("FreeResearchCache", Assert.Single(result.Sources!).Via);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    /// <summary>在分页前区分仅有占位提示的网页和正文中正常出现的相同词句。</summary>
+    [Fact]
+    public void StaticLoadingShellIsNotAnArticle()
+    {
+        Assert.Throws<PlaceholderPageException>(() =>
+            PageText.Read("<head><title>A</title></head><div>Loading...</div><script>ready()</script>", true, 0, 4));
+        Assert.Throws<PlaceholderPageException>(() => PageText.Read("<main>加载中…</main>", true, 0, null));
+        Assert.Equal("Loading...", PageText.Read("<main>Loading... then go</main>", true, 0, 10));
+        Assert.Equal("Loading...", PageText.Read("Loading...", false, 0, null));
     }
 
     /// <summary>提取说明和懒加载地址，不改变可见正文及偏移，也不暴露隐藏图片。</summary>

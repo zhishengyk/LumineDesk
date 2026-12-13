@@ -4,6 +4,9 @@ using System.Text.RegularExpressions;
 
 namespace LumineDesk.Infrastructure.Advisor;
 
+/// <summary>页面只包含加载占位符，不能把它当作已读到的正文。</summary>
+internal sealed class PlaceholderPageException : InvalidOperationException;
+
 /// <summary>从插件已下载的 HTML 提取静态正文，既不渲染网页，也不加载子资源。</summary>
 internal static class PageText
 {
@@ -35,7 +38,13 @@ internal static class PageText
     {
         if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException("Empty page");
         if (offset < 0 || length is <= 0) throw new ArgumentException("Invalid range");
-        if (html) text = Extract(text, figure);
+        if (html)
+        {
+            text = Extract(text, figure);
+            var label = text.TrimEnd('.', '…').Trim();
+            if (label.Equals("Loading", StringComparison.OrdinalIgnoreCase) || label is "加载中" or "正在加载")
+                throw new PlaceholderPageException();
+        }
         if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException("No static text");
         if (offset >= text.Length) return "";
         return text.Substring(offset, Math.Min(text.Length - offset, length ?? int.MaxValue));

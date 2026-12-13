@@ -18,7 +18,7 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     Func<CancellationToken, Task<AdvisorView>>? Refresh = null, bool CanAppend = true, bool CanReplan = true,
     string TrackedTask = "", string Prerequisite = "", DecisionRecord[]? NewDecisions = null,
     ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null, double WaitRemainingSeconds = 0,
-    GuideReference? GuideReference = null);
+    GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null);
 
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);
@@ -45,7 +45,7 @@ public sealed record GuideCitation(string Title, string Url, string? Quote, bool
 public sealed record AdvisorHint(string Text, bool Replan, string? TurnId = null);
 
 /// <summary>搜索服务提供的链接与摘要。</summary>
-public sealed record GuideSource(string Title, string Url, string Snippet, string Via = "");
+public sealed record GuideSource(string Title, string Url, string Snippet, string Via = "", string? Engine = null);
 
 /// <summary>正文和可按需调取的公开插图。正文的分段坐标不受插图影响。</summary>
 public sealed record GuidePage(string Body, GuideFigure[] Figures);
@@ -60,11 +60,19 @@ public sealed record GuideReference(string Title, string Caption, GuideImage Ima
 public sealed record GuideImage(string MediaType, byte[] Content);
 
 /// <summary>所有检索参数由模型选择。未指定数量时沿用所选服务的默认值。</summary>
-public sealed record GuideRequest(string Query, int? Count = null, string? Objective = null, int? Page = null, int? Depth = null);
+public sealed record GuideRequest(string Query, int? Count = null, string? Objective = null, int? Page = null,
+    int? Depth = null, string[]? Engines = null);
+
+/// <summary>本机插件公开的网页搜索引擎和配置条件。只传变量名，不含变量值。</summary>
+public sealed record GuideEngine(string Id, string Mode, bool Configured, string[] Requirements);
 
 /// <summary>按公开检索词查询资料，不接收画面或动作历史。</summary>
 public interface IGuideSearch
 {
+    /// <summary>列出引擎选择条件，不进行实际搜索。</summary>
+    Task<GuideEngine[]> EnginesAsync(SupervisorSettings options, CancellationToken token) =>
+        Task.FromResult(Array.Empty<GuideEngine>());
+
     /// <summary>返回带有可核查来源的检索结果。</summary>
     Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest request, CancellationToken token);
 

@@ -41,6 +41,9 @@ internal sealed class SupervisorWorker
     /// <summary>助手上次主动选中的参考图，工作者终止后自动释放。</summary>
     private GuideReference? _guideReference;
 
+    /// <summary>只从同一任务的本地记忆恢复会话编号，检索词和模型不能指定其他会话。</summary>
+    private readonly HashSet<Guid> _guideRuns = [];
+
     /// <summary>独立的停用令牌，随游戏停止一起取消。</summary>
     private readonly CancellationTokenSource _stop;
 
@@ -168,6 +171,11 @@ internal sealed class SupervisorWorker
             token.ThrowIfCancellationRequested();
             try { history.AddRange(_context.Memory.Load(_scope)); }
             catch (Exception) { _status = _status with { MemoryError = true }; }
+            if (_settings.SearchEnabled)
+            {
+                foreach (var run in history.Select(n => n.Run).Append(History.Run))
+                    if (Guid.TryParseExact(run, "N", out var id)) _guideRuns.Add(id);
+            }
 
             await foreach (var frame in _frames.Reader.ReadAllAsync(token))
             {
@@ -232,7 +240,7 @@ internal sealed class SupervisorWorker
             _context.CanAppend, _context.CanReplan, History.Track(null, token), History.Prerequisite,
             History.Unread(snapshot),
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
-            history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference);
+            history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference, _guideRuns);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count);

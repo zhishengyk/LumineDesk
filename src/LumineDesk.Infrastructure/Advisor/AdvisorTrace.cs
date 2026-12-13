@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LumineDesk.Core.Ports;
 
 namespace LumineDesk.Infrastructure.Advisor;
 
@@ -12,6 +13,56 @@ public sealed class AdvisorTrace(string directory)
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
+
+    /// <summary>只反序列化公开结果，忽略动作、游戏记忆和模型回复。</summary>
+    private sealed record ResultRow(string? Kind, string? Run, ResultData? Data);
+
+    /// <summary>旧编号和可抓取标志不参与授权。</summary>
+    private sealed record ResultData(GuideSource?[]? Results);
+
+    /// <summary>从任务已有日志中复用原始检索结果。按词组覆盖程度排序，同一来源只返回一次。</summary>
+    internal GuideSource[] FindSaved(IEnumerable<Guid> runs, GuideRequest request, string? step, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var terms = request.Query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var matches = new Dictionary<string, (GuideSource Source, int Score)>(StringComparer.Ordinal);
+        foreach (var run in runs)
+        {
+            token.ThrowIfCancellationRequested();
+            var name = run.ToString("N");
+            try
+            {
+                using var file = new FileStream(Path.Combine(directory, name + ".jsonl"), FileMode.Open,
+                    FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(file);
+                while (reader.ReadLine() is { } line)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!line.Contains("\"search_results\"", StringComparison.Ordinal)) continue;
+                    ResultRow? row;
+                    try { row = JsonSerializer.Deserialize<ResultRow>(line, Json); }
+                    catch (JsonException) { continue; }
+                    if (row?.Run != name || row.Kind != "search_results" || row.Data?.Results is not { } hits) continue;
+                    foreach (var hit in hits)
+                    {
+                        if (hit is not { Via: "FreeResearch", Title: not null, Snippet: not null } ||
+                            !GuideSearch.Fetchable(hit)) continue;
+                        var content = hit.Title + "\n" + hit.Snippet;
+                        var score = terms.Where(t => content.Contains(t, StringComparison.OrdinalIgnoreCase)).Sum(t => t.Length);
+                        if (!string.IsNullOrWhiteSpace(step) && content.Contains(step, StringComparison.OrdinalIgnoreCase))
+                            score += step.Length;
+                        if (score > 0 && (!matches.TryGetValue(hit.Url, out var prior) || score >= prior.Score))
+                            matches[hit.Url] = (hit with { Via = "FreeResearchCache" }, score);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        token.ThrowIfCancellationRequested();
+        var ranked = matches.Values.OrderByDescending(m => m.Score).Select(m => m.Source);
+        return (request.Count is { } count ? ranked.Take(count) : ranked).ToArray();
+    }
 
     /// <summary>文件名只允许会话编号。记录失败不影响游戏或下一次观察。</summary>
     internal void Append(string run, string turnId, int frame, string kind, object data, string? secret)
