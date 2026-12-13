@@ -146,4 +146,4 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
 /// <summary>每个动作会话的只读依赖。采样间隔可在回放测试时缩短。</summary>
 internal sealed record SupervisorContext(IAdvisorModel Model, IGuideSearch Search, ITaskMemory Memory,
     IClock Clock, string Game, string Goal, bool CanAppend, bool CanReplan, CancellationToken Stop, int IntervalMs = 4000,
-    string? SessionReference = null);
+    string? SessionReference = null, bool AllowReferenceUpdates = false);

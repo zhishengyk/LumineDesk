@@ -28,6 +28,13 @@ public sealed class ChildLaunchTests
         const string text = "来自攻略的公开参考";
         string[] extra = [.. basic, "--advisor-reference-base64", Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text))];
         Assert.Equal(text, ChildLaunchRequest.Parse(extra, 3, true)!.AdvisorReference);
+        Assert.False(ChildLaunchRequest.Parse(extra, 3, true)!.AllowReferenceUpdates);
+        Assert.False(ChildLaunchRequest.Parse(basic, 3, true)!.AllowReferenceUpdates);
+        string[] live = [.. basic, "--live-advisor-reference-base64", extra[^1]];
+        Assert.True(ChildLaunchRequest.Parse(live, 3, true)!.AllowReferenceUpdates);
+        Assert.Null(ChildLaunchRequest.Parse(live, 3, false));
+        Assert.Null(ChildLaunchRequest.Parse(live, 4, true));
+        Assert.Null(ChildLaunchRequest.Parse([.. basic, "--live-advisor-reference-base64", ""], 3, true));
         Assert.Null(ChildLaunchRequest.Parse(extra, 4, true));
         Assert.Null(ChildLaunchRequest.Parse(extra, 3, false));
         Assert.Null(ChildLaunchRequest.Parse([.. basic, "--advisor-reference-base64", "!"], 3, true));

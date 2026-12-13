@@ -108,6 +108,32 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>同一步检索跨观察可见，换任务后清空，不会自行调用检索或发出建议。</summary>
+    [Fact]
+    public async Task SearchHistoryFollowsCurrentStep()
+    {
+        var lookup = new GuideLookup("public guide", "gate", 5, 0, false);
+        var fake = new Replay();
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            for (var i = 1; i <= 4; ++i)
+            {
+                fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0, Lookup = i == 1 ? lookup : null,
+                    TaskUpdate = new(i < 3 ? "Gate" : "Forest", "Journal") };
+                await WaitUntil(() => worker.NeedsFrame);
+                Assert.Null(worker.Offer([(byte)i], [1], i));
+                await WaitUntil(() => Volatile.Read(ref fake.Saves) == i);
+                Assert.Equal(i is 2 or 3 ? lookup : null, fake.LastInput!.LastStepSearch);
+            }
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>以请求帧登记尝试，零间隔复查也须等回执。后续助手能区分最近失败和原任务出处。</summary>
     [Fact]
     public async Task AttemptStartsAtDeliveryAndNextObservationSeesTheFailure()

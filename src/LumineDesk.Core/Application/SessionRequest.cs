@@ -10,5 +10,6 @@ namespace LumineDesk.Core.Application;
 /// <param name="Instruction">界面填写的指令，为空时使用配置。</param>
 /// <param name="WindowHandle">选中的游戏窗口。</param>
 /// <param name="AdvisorReference">随运行结束释放的助手资料，独立于游戏任务。</param>
+/// <param name="AllowReferenceUpdates">本次运行是否接受按会话编号发布的公开资料。</param>
 public sealed record SessionRequest(AppSettings Settings, string Game, string? Instruction, nint WindowHandle,
-    string? AdvisorReference = null);
+    string? AdvisorReference = null, bool AllowReferenceUpdates = false);

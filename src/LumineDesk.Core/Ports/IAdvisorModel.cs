@@ -20,7 +20,12 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null, double WaitRemainingSeconds = 0,
     GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null,
     ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null,
-    TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null);
+    TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
+    GuideLookup? LastStepSearch = null);
+
+/// <summary>助手本步最近发出的公开查询。返回数为空表示请求未完成，匹配数仅校对标题和摘要原文。</summary>
+public sealed record GuideLookup(string Query, string? StepText, int? Returned, int? TitleOrSnippetMatches,
+    bool SavedOnly);
 
 /// <summary>相似历史画面的文字索引与已送达的建议。亮度差越小越相似，不证明处于同一场景。</summary>
 public sealed record EarlierView(int ObservationId, int? FrameId, double SecondsAgo, double MeanPixelDifference,
@@ -41,7 +46,8 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     string Hint, string Expected, string Outcome, HistoryRead[]? NextRead = null, int ReadCount = 0,
     bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null,
     TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null,
-    GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null);
+    GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
+    GuideLookup? Lookup = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,

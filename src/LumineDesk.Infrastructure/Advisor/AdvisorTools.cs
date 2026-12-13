@@ -14,8 +14,21 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private int _frame = input.FrameId;
     /// <summary>本轮开始时的游标，多次刷新后仍呈现一闪而过的提示。</summary>
     private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
-    /// <summary>在当前画面旁提示核对记忆。</summary>
-    internal const string Review = "区分任务提示和常驻界面。closestEarlierView 仅供比对。重回旧位置时核对成效，可查 task_changes 和 trackedTaskFrameId 原图。";
+    /// <summary>本轮最近一次实际发出的查询，检索刷新画面后同样生效。</summary>
+    private GuideLookup? _lookup;
+    /// <summary>用本步真实工具记录提示检索状态，不替模型选择查询或触发操作。</summary>
+    internal string Review => "区分任务提示和常驻界面。对照 taskStart 和 closestEarlierView 核对成效，可查 task_changes。" +
+        (!CanSearch ? "" : (_lookup ?? input.LastStepSearch) switch
+        {
+            null => "本步暂无检索记录。新步骤或重回原处时优先用 web_search 核实攻略。",
+            { Returned: null } => "上次检索未拿到结果。",
+            { Returned: 0 } or { TitleOrSnippetMatches: 0 } => "上次标题和摘要未匹配步骤，可换词或核对正文。",
+            _ => "",
+        });
+
+    /// <summary>只写公开资料的版本指纹，便于核实新一轮实际读取了哪次修改。</summary>
+    private static string? Fingerprint(string? reference) => string.IsNullOrEmpty(reference) ? null :
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(reference)))[..12];
 
     /// <summary>按实际交接帧过滤同局输入。包含携带建议的请求，不把此前的按键当作执行结果。</summary>
     internal object? KeysSinceDelivery(IAdvisorHistory? history)
@@ -198,7 +211,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
-            earlierFrame = input.ClosestEarlierView?.FrameId,
+            earlierFrame = input.ClosestEarlierView?.FrameId, referenceRevision = Fingerprint(input.SessionReference),
+            lastStepSearch = CanSearch ? input.LastStepSearch : null,
             input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
@@ -249,7 +263,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds,
-            update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds);
+            update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
+            Lookup: _lookup);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -263,7 +278,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         Log("wait_requested", new { seconds, nextObservationSeconds = next });
         return new("waiting", input.TrackedTask, "", reason, "", "", "unknown",
             ReadCount: _priorReads + (_history?.Reads ?? 0), Replan: false, Sources: _sources.ToArray(),
-            SearchCount: _webCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds, GuideReference: _reference);
+            SearchCount: _webCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds, GuideReference: _reference,
+            Lookup: _lookup);
     }
 
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>
@@ -401,6 +417,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 _webCalls++;
                 var savedOnly = args["savedOnly"]?.GetValue<bool>() ?? false;
                 Log("web_search", new { call = _webCalls, request, stepText = step, savedOnly });
+                _lookup = new(request.Query, step, null, null, savedOnly);
                 var hits = await SearchAsync(request, step, savedOnly, token).ConfigureAwait(false);
                 var start = _sources.Count;
                 _sources.AddRange(hits);
@@ -421,6 +438,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                     returned = hits.Length,
                     results = hits.Select((s, index) => new { sourceId = start + index + 1, s.Title, s.Url, s.Snippet, s.Via, s.Engine, fetchable = GuideSearch.Fetchable(s) }),
                 };
+                _lookup = _lookup with { Returned = hits.Length, TitleOrSnippetMatches = matchingSourceIds?.Count };
                 Log("search_results", new { call = _webCalls, matchingSourceIds, results.returned, results.results });
                 return JsonSerializer.Serialize(results, Json);
             case "web_fetch":

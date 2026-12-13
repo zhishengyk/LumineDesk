@@ -342,7 +342,9 @@ public sealed class GuideToolTests
         var request = JsonNode.Parse(Assert.Single(transport.Requests).Body)!;
         var prompt = request["messages"]![0]!["content"]!.GetValue<string>();
         var available = enabled && hasService;
-        Assert.Equal(available, prompt.Contains("Prioritize web_search", StringComparison.Ordinal));
+        Assert.Equal(available, prompt.Contains("优先调用 web_search", StringComparison.Ordinal));
+        var review = request["messages"]![1]!["content"]![1]!["text"]!.GetValue<string>();
+        Assert.Equal(available, review.Contains("本步暂无检索记录", StringComparison.Ordinal));
         Assert.Equal(available, request["tools"]!.AsArray().Any(t => t!["function"]!["name"]!.ToString() == "web_search"));
         Assert.Equal(0, result.SearchCount);
         Assert.Empty(result.Hint);
@@ -511,6 +513,7 @@ public sealed class GuideToolTests
                 configure: _ => transport.Json(chat, send))));
             var result = await new AdvisorModel(http, new(folder.FullName)).AssessAsync(_settings, input, default);
             Assert.Equal("支线", result.TaskUpdate!.Prerequisite);
+            Assert.Equal(new GuideLookup("任务步骤", "end-of-result", 1, 1, false), result.Lookup);
             Assert.True(Assert.Single(result.Citations!).QuoteFound);
             Assert.Equal(44, frame);
             var messages = JsonNode.Parse(transport.Requests.Last().Body)!["messages"]!.AsArray();

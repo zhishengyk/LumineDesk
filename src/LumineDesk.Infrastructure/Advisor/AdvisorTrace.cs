@@ -20,6 +20,29 @@ public sealed class AdvisorTrace(string directory)
     /// <summary>旧编号和可抓取标志不参与授权。</summary>
     private sealed record ResultData(GuideSource?[]? Results);
 
+    /// <summary>仅为显式启用的当前会话读公开资料。目录和文件名都不接受模型提供的路径。</summary>
+    internal string? Reference(AdvisorInput input)
+    {
+        if (!input.AllowReferenceUpdates || !Guid.TryParseExact(input.History?.Index.Run, "N", out var run))
+            return input.SessionReference;
+        var path = Path.Combine(directory, run.ToString("N") + ".reference.txt");
+        try
+        {
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                return input.SessionReference;
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new StreamReader(file, new System.Text.UTF8Encoding(false, true), false);
+            var text = reader.ReadToEnd().TrimStart('\uFEFF').Trim();
+            if (text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))) return input.SessionReference;
+            return text.Length == 0 ? null : text;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+        {
+            return input.SessionReference;
+        }
+    }
+
     /// <summary>从任务已有日志中复用原始检索结果。按词组覆盖程度排序，同一来源只返回一次。</summary>
     internal GuideSource[] FindSaved(IEnumerable<Guid> runs, GuideRequest request, string? step, CancellationToken token)
     {

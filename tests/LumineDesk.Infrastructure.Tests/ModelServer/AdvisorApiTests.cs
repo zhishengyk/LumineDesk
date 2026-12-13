@@ -30,10 +30,10 @@ public sealed class AdvisorApiTests
     };
 
     /// <summary>检查请求范围的历史替身，空历史也可验证工具协议。</summary>
-    private sealed class History : IAdvisorHistory
+    private sealed class History(string run = "run") : IAdvisorHistory
     {
         /// <inheritdoc />
-        public HistoryIndex Index { get; } = new("run", new(80, 1, 80), new(1, 21, 21), new(0, null, null), new(1, 21, 21),
+        public HistoryIndex Index { get; } = new(run, new(80, 1, 80), new(1, 21, 21), new(0, null, null), new(1, 21, 21),
             new Dictionary<string, int> { ["previous"] = 42, ["onDelivery"] = 45, ["later"] = 73 });
         /// <summary>实际收到的模型指令。</summary>
         internal List<HistoryRead> Calls { get; } = [];
@@ -190,6 +190,49 @@ public sealed class AdvisorApiTests
             var trace = File.ReadAllText(Assert.Single(dir.GetFiles()).FullName);
             Assert.Contains("\"hasSessionReference\":true", trace);
             Assert.DoesNotContain(reference, trace);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    /// <summary>订阅只能读取本局公开资料，后续观察识别替换和清空。非订阅和无效文件回退到启动资料。</summary>
+    [Fact]
+    public async Task LiveReferenceRefreshesOnlyOnOptedInRun()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var run = Guid.NewGuid().ToString("N");
+            var trace = new AdvisorTrace(dir.FullName);
+            var file = Path.Combine(dir.FullName, run + ".reference.txt");
+            var input = new AdvisorInput("game", "original", [5], new History(run),
+                SessionReference: "first", AllowReferenceUpdates: true);
+            Assert.Equal("first", trace.Reference(input));
+            File.WriteAllText(file, "current public guide");
+            Assert.Equal("first", trace.Reference(input with { AllowReferenceUpdates = false }));
+            Assert.Equal("first", trace.Reference(input with { History = new History(Guid.NewGuid().ToString("N")) }));
+            Assert.Equal("first", trace.Reference(input with { History = new History("../" + run) }));
+            var handler = new StubHandler().Json("/v1/chat/completions", """{"choices":[{"message":{"content":"{}"}}]}""");
+            using var http = new AdvisorHttp(handler);
+            var model = new AdvisorModel(http, trace);
+            foreach (var text in new[] { "current public guide", "replacement guide", "" })
+            {
+                File.WriteAllText(file, text);
+                await model.AssessAsync(_options, input, default);
+                var messages = JsonNode.Parse(handler.Requests.Last().Body)!["messages"]!;
+                var json = JsonNode.Parse(messages[1]!["content"]![0]!["text"]!.GetValue<string>())!;
+                Assert.Equal(text.Length == 0 ? null : text, json["sessionReference"]?.GetValue<string>());
+                Assert.Equal("original", json["goal"]!.GetValue<string>());
+            }
+            var log = File.ReadAllText(Path.Combine(dir.FullName, run + ".jsonl"));
+            Assert.DoesNotContain("replacement guide", log);
+            var revisions = log.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => JsonNode.Parse(s)!)
+                .Where(n => n["kind"]!.ToString() == "start").Select(n => n["data"]!["referenceRevision"]?.ToString()).ToArray();
+            Assert.Equal(3, revisions.Distinct().Count());
+            Assert.Null(revisions[^1]);
+            File.WriteAllText(file, "no\0controls");
+            Assert.Equal("first", trace.Reference(input));
+            File.WriteAllBytes(file, [0xff, 0xfe]);
+            Assert.Equal("first", trace.Reference(input));
         }
         finally { dir.Delete(true); }
     }

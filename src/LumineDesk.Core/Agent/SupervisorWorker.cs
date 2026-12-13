@@ -45,6 +45,9 @@ internal sealed class SupervisorWorker
     /// <summary>助手上次主动选中的参考图，工作者终止后自动释放。</summary>
     private GuideReference? _guideReference;
 
+    /// <summary>本步真实的检索收据，只在该工作者内提供。</summary>
+    private GuideLookup? _lastStepSearch;
+
     /// <summary>只从同一任务的本地记忆恢复会话编号，检索词和模型不能指定其他会话。</summary>
     private readonly HashSet<Guid> _guideRuns = [];
 
@@ -256,12 +259,13 @@ internal sealed class SupervisorWorker
             history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference, _guideRuns,
             history.FindLast(n => n.Run == History.Run && n.State == "attempt" && n.Outcome == "failed"),
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
-            _recall.Find(frame.Signature, frame.At, history));
+            _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence);
         _prefetch = result.NextRead;
+        _lastStepSearch = result.Lookup ?? (trackedTask == input.TrackedTask ? _lastStepSearch : null);
         _guideReference = result.State == "complete" || result.TaskUpdate is { Task: var task } && string.IsNullOrWhiteSpace(task)
             ? null : result.GuideReference;
         var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";
