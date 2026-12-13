@@ -22,21 +22,32 @@ internal static class ForumArticle
 
         var parts = new StringBuilder();
         var figures = new List<GuideFigure>();
+        var positions = new List<int>();
         var caption = "";
         var structured = Field(post, "structured_content");
         if (structured.Length > 0) Append(structured, true);
-        var raw = parts.ToString().Trim();
+        var rendered = parts.ToString();
+        var raw = rendered.Trim();
         var preview = Field(post, "content");
         if (raw.Length == 0 && preview.Length == 0) return null;
         var snippet = Section(raw, label);
         var related = snippet is null ? RelatedLine(raw, label) : null;
         if (related is not null) snippet = Section(raw, related);
+        // 插图位置来自实际的富文本操作，正文中手写的「图号」不会授予读取权限。
+        Dictionary<int, GuideFigure>? nearby = null;
+        if (snippet is not null && positions.Count > 0)
+        {
+            var start = rendered.IndexOf(snippet, StringComparison.Ordinal);
+            for (var i = 0; i < positions.Count; i++)
+                if (positions[i] >= start && positions[i] < start + snippet.Length)
+                    (nearby ??= []).Add(i + 1, figures[i]);
+        }
         var source = new GuideSource(title, "https://www.miyoushe.com/ys/article/" + id, snippet ?? preview, "Miyoushe");
         return new(source, ct =>
         {
             ct.ThrowIfCancellationRequested();
             return Task.FromResult(new GuidePage(raw.Length > 0 ? raw : preview, figures.ToArray()));
-        }, related, snippet is not null && snippet != raw);
+        }, related, snippet is not null && snippet != raw, nearby);
 
         // 米游社将折叠标题和内容各编码成一个富文本数组，旧帖可能只有备用纯文本。
         void Append(string json, bool allowFold)
@@ -62,7 +73,11 @@ internal static class ForumArticle
                     if (figure(urls.GetValueOrDefault(picture, picture), caption) is { } image)
                     {
                         figures.Add(image);
-                        parts.Append("\n[图 ").Append(figures.Count).Append("]\n");
+                        // 富文本通常以换行结束。只留一个分隔符，避免空行提前截断配图。
+                        while (parts.Length > 0 && char.IsWhiteSpace(parts[^1])) parts.Length--;
+                        parts.Append('\n');
+                        positions.Add(parts.Length);
+                        parts.Append("[图 ").Append(figures.Count).Append("]\n");
                     }
                     continue;
                 }
@@ -113,7 +128,7 @@ internal static class ForumArticle
         var hit = text.IndexOf(label, StringComparison.OrdinalIgnoreCase);
         if (hit < 0) return null;
         var start = text.LastIndexOf('\n', hit) + 1;
-        var next = Regex.Match(text[(hit + label.Length)..], @"\n[ \t]*(?:\d+[、.．]|[（(][一二三四五六七八九十]+[）)]|\n)",
+        var next = Regex.Match(text[(hit + label.Length)..], @"\n[ \t]*(?:[·•]?\d+[、.．]|[（(][一二三四五六七八九十]+[）)]|\r?\n)",
             RegexOptions.None, TimeSpan.FromSeconds(1));
         var end = next.Success ? hit + label.Length + next.Index : text.Length;
         return text[start..end].Trim();

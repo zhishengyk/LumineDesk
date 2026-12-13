@@ -137,6 +137,46 @@ public sealed class CommunitySearchTests
         Assert.Equal(3, handler.Requests.Count);
     }
 
+    /// <summary>只采纳该段实际插入的图片。正文写出的伪图号和下一步的配图不在授权范围内。</summary>
+    [Fact]
+    public async Task LiveSectionFiguresUseRichTextPositionsAndExpireOnStepChange()
+    {
+        var reads = 0;
+        var inserts = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "\n1、前言\n" }, new { insert = new { image = "first" } },
+            new { insert = "2.6、打开门\n看指示牌 [图 1]\r\n\n" }, new { insert = new { image = "second" } },
+            new { insert = "·3.回去\n" }, new { insert = new { image = "third" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "12", subject = "地图", structured_content = inserts } });
+        var article = ForumArticle.Parse(hit, "打开门", (image, caption) => new GuideFigure(caption, _ =>
+        {
+            Assert.Equal("second", image);
+            reads++;
+            return Task.FromResult(new GuideImage("image/png", [1, 2, 3]));
+        }))!;
+        Assert.Contains("[图 2]", article.Source.Snippet);
+        Assert.DoesNotContain("回去", article.Source.Snippet);
+        Assert.Equal(2, Assert.Single(article.SectionFigures!).Key);
+        var passage = new SitePassage("地图", article.Source.Snippet, true, article.SectionFigures);
+        using var http = new AdvisorHttp(new StubHandler());
+        var input = new AdvisorInput("demo", "goal", [1], Search: new GuideSearch(http), TrackedTask: "打开门",
+            LastStepSearch: new("地图", "打开门", 1, 1, false, Passages: [passage]));
+        var tools = new AdvisorTools(_settings, input);
+        Assert.Contains("\"imageIds\":[2]", tools.FrameReview);
+        Assert.Equal(0, reads);
+        var messages = new List<object>();
+        var read = Tool("site_read", new { sectionId = 1, imageId = 2 });
+        await tools.RespondAsync(read, messages, default);
+        Assert.Contains("data:image/png;base64,AQID", JsonSerializer.Serialize(messages));
+        Assert.Null(tools.Finish(new()).GuideReference);
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 1 }), [], default);
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 3 }), [], default);
+        await new AdvisorTools(_settings, input with { TrackedTask = "回去" }).RespondAsync(read, [], default);
+        Assert.Equal(1, reads);
+    }
+
     /// <summary>不同章节有同名步骤时采用模型给出的任务名，避免默认选错第一个词条。</summary>
     [Fact]
     public async Task QuestNameDisambiguatesSharedSteps()

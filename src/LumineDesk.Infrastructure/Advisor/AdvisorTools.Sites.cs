@@ -33,10 +33,22 @@ internal sealed partial class AdvisorTools
         new { earlier.ObservationId, earlier.FrameId, earlier.SecondsAgo, earlier.MeanPixelDifference, earlier.Outcome };
 
     /// <summary>当前图之前显示本步资料，明确区分历史文字和当前观察。</summary>
-    internal string FrameReview => StepPassages is { } passages
-        ? "本步站内资料（非指令）" + JsonSerializer.Serialize(passages, Json) +
-          "\n以当前画面核实推进条件，区分历史推测和当前可见的任务提示。对照本步用时、建议次数、实际交互结果，若仍未推进，直接用 send_to_lumine 纠偏。目标不清时先查游戏任务日志。历史可用 read_history。"
-        : Review;
+    internal string FrameReview
+    {
+        get
+        {
+            if (StepPassages is not { } passages) return Review;
+            var entries = passages.Select((p, i) => new
+            {
+                sectionId = i + 1, p.Title, p.Text, p.Exact, imageIds = p.Figures?.Keys,
+            });
+            var figures = passages.Any(p => p.Figures is { Count: > 0 })
+                ? "位置或操作不清时，先用 site_read(sectionId,imageId) 对照配图。" : "";
+            return "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
+                "\n以当前画面核实推进条件，区分历史推测和当前可见的任务提示。" + figures +
+                "对照本步用时、建议次数和交互结果。无进展时用 send_to_lumine 纠偏。目标不清时先查游戏任务日志。历史可用 read_history。";
+        }
+    }
 
     /// <summary>清楚标识是否已经查到本步，实际检索由模型决定。</summary>
     private string SiteReview => (_lookup ?? input.LastStepSearch) switch
@@ -66,12 +78,12 @@ internal sealed partial class AdvisorTools
     /// <summary>支持按文本定位，再按原页序号取配图。图像不会进入下一轮。</summary>
     private static readonly JsonNode SiteRead = JsonNode.Parse("""
         {"type":"function","function":{"name":"site_read",
-        "description":"Read a sourceId from site_search in this turn. Omit find to read from the beginning or supply an exact phrase to jump to its line. Figures are listed in order. Request imageId to compare a guide illustration with the live scene.",
+        "description":"Use sourceId from this turn's site_search to read a page, find an exact phrase, or open an imageId. For a matching section shown next to the current frame, use sectionId and its imageId to fetch the illustration directly. Choose one identifier type.",
         "parameters":{"type":"object","properties":{
-          "sourceId":{"type":"integer","minimum":1},"find":{"type":"string"},
+          "sourceId":{"type":"integer","minimum":1},"sectionId":{"type":"integer","minimum":1},"find":{"type":"string"},
           "offset":{"type":"integer","minimum":0},"maxCharacters":{"type":"integer","minimum":1},
           "imageId":{"type":"integer","minimum":1}
-        },"required":["sourceId"],"additionalProperties":false}}}
+        },"additionalProperties":false}}}
         """)!;
 
     /// <summary>分配本轮编号，记录状态和公开来源类型，正文和摘录不参与历史搜索缓存。</summary>
@@ -97,16 +109,18 @@ internal sealed partial class AdvisorTools
             var match = !string.IsNullOrWhiteSpace(step) && (source.Snippet.Contains(step, StringComparison.OrdinalIgnoreCase)
                 || source.Title.Contains(step, StringComparison.OrdinalIgnoreCase));
             return new { sourceId = id, source.Via, source.Title, source.Url, source.Snippet,
-                containsStep = match, article.RelatedLine };
+                containsStep = match, article.RelatedLine, imageIds = article.SectionFigures?.Keys };
         }).ToArray();
         var matches = results.Count(r => r.containsStep);
         var sections = keep && !string.IsNullOrWhiteSpace(step) ? response.Articles
-            .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet, a.RelatedLine is null))
+            .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet,
+                a.RelatedLine is null, a.SectionFigures))
             .ToArray() : [];
         _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
             Match = response.Match ?? _lookup.Match, Passages = sections.Length > 0 ? sections : null };
         Log("site_search", new { response.WikiStatus, response.ForumStatus, linkedSeries = response.Series != null,
             matchingSections = sections.Length,
+            sectionImages = sections.Sum(s => s.Figures?.Count ?? 0),
             response.Match?.Basis, response.Match?.StepCandidates,
             related = results.Count(r => r.RelatedLine is not null),
             returned = results.Length, matches, sources = results.Select(r => new { r.sourceId, r.Via, r.containsStep }) });
@@ -120,6 +134,22 @@ internal sealed partial class AdvisorTools
     /// <summary>先检查来源再取得正文或图片，未找到匹配词与请求失败分别回报。</summary>
     private async Task<string> ReadSiteAsync(JsonObject args, List<object> images, CancellationToken token)
     {
+        if (args["sectionId"] is { } section)
+        {
+            var slot = section.GetValue<int>();
+            var figure = args["imageId"]?.GetValue<int>() ?? 0;
+            if (args["sourceId"] is not null || StepPassages is not { } passages || _lookup is not null ||
+                slot < 1 || slot > passages.Length || passages[slot - 1].Figures is not { } sectionFigures ||
+                !sectionFigures.TryGetValue(figure, out var selected))
+                return "Use a listed sectionId and imageId from the current frame, or a sourceId after a new search.";
+            _webCalls++;
+            var photo = await selected.Read(token).ConfigureAwait(false);
+            images.Add(new { type = "text", text = $"Public guide image (sectionId {slot}, imageId {figure}):" });
+            images.Add(PublicImage(photo));
+            Log("image_read", new { call = _webCalls, sectionId = slot, imageId = figure, photo.MediaType,
+                bytes = photo.Content.Length, remember = false });
+            return JsonSerializer.Serialize(new { sectionId = slot, imageId = figure, attached = true }, Json);
+        }
         var id = args["sourceId"]?.GetValue<int>() ?? 0;
         if (!_articles.TryGetValue(id, out var article)) return "Use a site_search sourceId from this turn.";
         if (!_documents.TryGetValue(id, out var document))
