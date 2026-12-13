@@ -85,7 +85,8 @@ public sealed class CommunitySearchTests
             var article = Assert.Single(result["results"]!.AsArray());
             Assert.Equal("Miyoushe", article!["via"]!.GetValue<string>());
             Assert.Contains("先看指示灯", article["snippet"]!.GetValue<string>());
-            Assert.Equal(3, handler.Requests.Count);
+            Assert.Equal(4, handler.Requests.Count);
+            Assert.Contains("keyword=小路", Uri.UnescapeDataString(handler.Requests[2].Uri.Query));
             Assert.Contains("keyword=短篇", Uri.UnescapeDataString(handler.Requests.Last().Uri.Query));
             Assert.All(handler.Requests, request => Assert.False(request.Headers.ContainsKey("Authorization")));
             messages.Clear();
@@ -95,7 +96,7 @@ public sealed class CommunitySearchTests
             Assert.Single(page["figures"]!.AsArray());
             Assert.Contains("继续前进", page["text"]!.GetValue<string>());
             Assert.DoesNotContain("备用", page["text"]!.GetValue<string>());
-            Assert.Equal(3, handler.Requests.Count);
+            Assert.Equal(4, handler.Requests.Count);
             var finish = tools.Finish(new JsonObject
             {
                 ["sourceIds"] = new JsonArray(1),
@@ -135,7 +136,7 @@ public sealed class CommunitySearchTests
         Assert.DoesNotContain("查看石门", Uri.UnescapeDataString(request.Uri.Query));
         Assert.False(request.Headers.ContainsKey("Authorization"));
         await tools.RespondAsync(Tool("site_search", new { topic = "https://unknown.example/" }), [], default);
-        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal(5, handler.Requests.Count);
         var lookup = tools.Finish(new()).Lookup!;
         Assert.Equal("查看石门", lookup.StepText);
         Assert.Contains("先看指示灯", Assert.Single(lookup.Passages!).Text);
@@ -161,7 +162,7 @@ public sealed class CommunitySearchTests
         Assert.DoesNotContain("先看指示灯", new AdvisorTools(_settings, next with { TrackedTask = "离开" }).FrameReview);
         _settings.SearchEnabled = false;
         Assert.DoesNotContain("先看指示灯", new AdvisorTools(_settings, next).FrameReview);
-        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(4, handler.Requests.Count);
     }
 
     /// <summary>只采纳该段实际插入的图片。正文写出的伪图号和下一步的配图不在授权范围内。</summary>
@@ -207,6 +208,53 @@ public sealed class CommunitySearchTests
         await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 3 }), [], default);
         await new AdvisorTools(_settings, input with { TrackedTask = "回去" }).RespondAsync(read, [], default);
         Assert.Equal(2, reads);
+    }
+
+    /// <summary>首个图组后可能是后续任务。允许模型展开后文，但不自动把后面的图当成本步提示。</summary>
+    [Fact]
+    public async Task IllustrationsStayWithTheirParagraphAndFollowingTextIsAvailableOnRequest()
+    {
+        var reads = 0;
+        var rich = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "导语\n·9.回到广场\n参考下图\n" },
+            new { insert = new { image = "east" } }, new { insert = "\r\n" },
+            new { insert = new { image = "west" } }, new { insert = "进入遗迹\n" },
+            new { insert = new { image = "ruin" } }, new { insert = "·10调查墙壁\n" },
+            new { insert = new { image = "wall" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "62", subject = "找路", structured_content = rich } });
+        var article = ForumArticle.Parse(hit, "回到广场", (image, caption) => new GuideFigure(caption, _ =>
+        {
+            Assert.Equal("ruin", image);
+            reads++;
+            return Task.FromResult(new GuideImage("image/png", [1, 2, 3]));
+        }))!;
+        Assert.Equal([1, 2], article.SectionFigures!.Keys);
+        Assert.Contains("[图 2]", article.Source.Snippet);
+        Assert.DoesNotContain("进入遗迹", article.Source.Snippet);
+        Assert.Equal(3, Assert.Single(article.Following!.Figures!).Key);
+        Assert.DoesNotContain("调查墙壁", article.Following.Text);
+        Assert.Contains("调查墙壁", (await article.Read(default)).Body);
+        Assert.Equal(4, article.FigureCount);
+        var section = new SitePassage("找路", article.Source.Snippet, true, article.SectionFigures, Following: article.Following);
+        using var http = new AdvisorHttp(new StubHandler());
+        var input = new AdvisorInput("demo", "goal", [1], Search: new GuideSearch(http), TrackedTask: "回到广场",
+            LastStepSearch: new("找路", "回到广场", 1, 1, false, Passages: [section]));
+        var tools = new AdvisorTools(_settings, input);
+        Assert.DoesNotContain("进入遗迹", tools.FrameReview);
+        Assert.Contains("\"hasFollowing\":true", tools.FrameReview);
+        var messages = new List<object>();
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1 }), messages, default);
+        var reply = JsonNode.Parse(JsonSerializer.Serialize(messages.Last()))!["content"]!.GetValue<string>();
+        Assert.Contains("进入遗迹", JsonNode.Parse(reply)!["followingText"]!.GetValue<string>());
+        Assert.Equal(3, Assert.Single(JsonNode.Parse(reply)!["followingImageIds"]!.AsArray())!.GetValue<int>());
+        Assert.Equal(0, reads);
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 3 }), [], default);
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 4 }), [], default);
+        Assert.Equal(1, reads);
+        Assert.Equal(1, Assert.Single(tools.Finish(new()).Lookup!.Passages!).ImageReads![3]);
     }
 
     /// <summary>不同章节有同名步骤时采用模型给出的任务名，避免默认选错第一个词条。</summary>
@@ -294,6 +342,41 @@ public sealed class CommunitySearchTests
             Assert.Equal(!similar, article.Source.Snippet.Contains(label));
         }
         else Assert.Equal("导语", article.Source.Snippet);
+    }
+
+    /// <summary>同一站点按词条和系列搜到不同帖子。重复帖子只出现一次，某一查询失败仍能看其他来源。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QuestAndSeriesPostsAreCombinedIndependently(bool failFirst)
+    {
+        var handler = Responses();
+        const string quest = """{"retcode":0,"data":{"posts":[{"post":{"post_id":"11","subject":"小路","content":"查看石门"}}]}}""";
+        const string series = """{"retcode":0,"data":{"posts":[{"post":{"post_id":"22","subject":"短篇","content":"查看石门"}}]}}""";
+        handler.Json(Forum, quest, failFirst ? HttpStatusCode.BadGateway : HttpStatusCode.OK,
+            configure: _ => handler.Json(Forum, series));
+        using var http = new AdvisorHttp(handler);
+        var found = await new GuideSearch(http).QuerySitesAsync(_settings, new(StepText: "查看石门"), default);
+        Assert.Equal(failFirst ? "partial" : "ok", found.ForumStatus);
+        Assert.Equal(failFirst ? 2 : 3, found.Articles.Length);
+        Assert.Contains(found.Articles, a => a.Source.Url.EndsWith("/22"));
+        Assert.Equal(!failFirst, found.Articles.Any(a => a.Source.Url.EndsWith("/11")));
+    }
+
+    /// <summary>系列与词条同名时只查一次。来自词条标题的敏感字符串不能用作新的检索词。</summary>
+    [Theory]
+    [InlineData("短篇")]
+    [InlineData("token abc")]
+    public async Task ForumKeywordsArePublicAndDistinct(string title)
+    {
+        var handler = Responses();
+        var search = JsonSerializer.Serialize(new { query = new { search = new[] { new { title, snippet = "查看石门" } } } });
+        handler.Json(Wiki, search, configure: _ => handler.Json(Wiki,
+            """{"parse":{"text":"<h3 id=\"系列任务\"><a title=\"短篇\">短篇</a></h3>"}}"""));
+        using var http = new AdvisorHttp(handler);
+        await new GuideSearch(http).QuerySitesAsync(_settings, new(StepText: "查看石门"), default);
+        var forum = Assert.Single(handler.Requests, r => r.Uri.AbsolutePath == Forum);
+        Assert.Contains("keyword=短篇", Uri.UnescapeDataString(forum.Uri.Query));
     }
 
     /// <summary>一个站点失败不丢弃另一个站点的检索结果，不访问网页搜索。</summary>

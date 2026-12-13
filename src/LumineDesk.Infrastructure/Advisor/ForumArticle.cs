@@ -33,21 +33,41 @@ internal static class ForumArticle
         var snippet = Section(raw, label);
         var related = snippet is null ? RelatedLine(raw, label) : null;
         if (related is not null) snippet = Section(raw, related);
+        var hasSection = snippet is not null && snippet != raw;
         // 插图位置来自实际的富文本操作，正文中手写的「图号」不会授予读取权限。
         Dictionary<int, GuideFigure>? nearby = null;
+        SiteContinuation? following = null;
         if (snippet is not null && positions.Count > 0)
         {
             var start = rendered.IndexOf(snippet, StringComparison.Ordinal);
+            var end = start + snippet.Length;
+            var last = -1;
+            Dictionary<int, GuideFigure>? later = null;
             for (var i = 0; i < positions.Count; i++)
-                if (positions[i] >= start && positions[i] < start + snippet.Length)
-                    (nearby ??= []).Add(i + 1, figures[i]);
+            {
+                var pos = positions[i];
+                if (pos < start || pos >= end) continue;
+                // 相邻插图同属一个图组。图组后的新文字可能已是另一段，仍可按原编号展开。
+                if (hasSection && last >= 0 && !rendered.AsSpan(last, pos - last).IsWhiteSpace())
+                {
+                    (later ??= []).Add(i + 1, figures[i]);
+                    continue;
+                }
+                (nearby ??= []).Add(i + 1, figures[i]);
+                last = rendered.IndexOf('\n', pos);
+            }
+            if (hasSection && last >= 0 && last < end && !rendered.AsSpan(last, end - last).IsWhiteSpace())
+            {
+                following = new(rendered[last..end].Trim(), later);
+                snippet = rendered[start..last].Trim();
+            }
         }
-        var source = new GuideSource(title, "https://www.miyoushe.com/ys/article/" + id, snippet ?? preview, "Miyoushe");
+        var source = new GuideSource(title, "https://www.miyoushe.com/planet/article/" + id, snippet ?? preview, "Miyoushe");
         return new(source, ct =>
         {
             ct.ThrowIfCancellationRequested();
             return Task.FromResult(new GuidePage(raw.Length > 0 ? raw : preview, figures.ToArray()));
-        }, related, snippet is not null && snippet != raw, nearby, figures.Count);
+        }, related, hasSection, nearby, figures.Count, following);
 
         // 米游社将折叠标题和内容各编码成一个富文本数组，旧帖可能只有备用纯文本。
         void Append(string json, bool allowFold)
@@ -128,7 +148,7 @@ internal static class ForumArticle
         var hit = text.IndexOf(label, StringComparison.OrdinalIgnoreCase);
         if (hit < 0) return null;
         var start = text.LastIndexOf('\n', hit) + 1;
-        var next = Regex.Match(text[(hit + label.Length)..], @"\n[ \t]*(?:[·•]?\d+[、.．]|[（(][一二三四五六七八九十]+[）)]|\r?\n)",
+        var next = Regex.Match(text[(hit + label.Length)..], @"\n[ \t]*(?:[·•]?\d+[、.．]|[·•]\d+(?=\p{L})|[（(][一二三四五六七八九十]+[）)]|\r?\n)",
             RegexOptions.None, TimeSpan.FromSeconds(1));
         var end = next.Success ? hit + label.Length + next.Index : text.Length;
         return text[start..end].Trim();

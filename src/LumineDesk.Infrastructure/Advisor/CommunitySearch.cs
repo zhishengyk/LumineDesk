@@ -64,14 +64,25 @@ internal sealed class CommunitySearch(AdvisorHttp http)
             if (!Regex.IsMatch(game, @"\A[1-9][0-9]*\z")) forumStatus = "invalid_game";
             else
             {
-                var keyword = match?.Series ?? (query.Length > 0 ? query : label);
-                try
+                // 单篇攻略不一定标系列名。优先查当前匹配的词条，再查系列，二者独立容错。
+                var title = match is { Basis: not "searchOrder" } && GuideSearch.IsPublicQuery(new(match.Title))
+                    ? match.Title : query;
+                var words = new[] { title, match?.Series }.OfType<string>().Where(s => s.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).DefaultIfEmpty(label).ToArray();
+                var failures = 0;
+                var before = articles.Count;
+                foreach (var keyword in words)
                 {
-                    var forum = await ForumAsync(game, keyword, label, page, token).ConfigureAwait(false);
-                    articles.AddRange(forum);
-                    forumStatus = forum.Length == 0 ? "empty" : "ok";
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var forum = await ForumAsync(game, keyword, label, page, token).ConfigureAwait(false);
+                        articles.AddRange(forum);
+                    }
+                    catch (Exception ex) when (Recoverable(ex, token)) { failures++; }
                 }
-                catch (Exception ex) when (Recoverable(ex, token)) { forumStatus = "unavailable"; }
+                forumStatus = failures == words.Length ? "unavailable" : failures > 0 ? "partial" :
+                    articles.Count > before ? "ok" : "empty";
             }
         }
         token.ThrowIfCancellationRequested();

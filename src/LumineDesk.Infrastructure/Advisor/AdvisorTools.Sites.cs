@@ -43,10 +43,12 @@ internal sealed partial class AdvisorTools
             if (StepPassages is not { } passages) return Review;
             var entries = passages.Select((p, i) => new
             {
-                sectionId = i + 1, p.Title, p.Text, p.Exact, imageIds = p.Figures?.Keys, p.ImageReads,
+                sectionId = i + 1, p.Title, p.Text, p.Exact, imageIds = p.Figures?.Keys,
+                imageReads = p.ImageReads?.Where(pair => p.Figures?.ContainsKey(pair.Key) == true).ToDictionary(),
+                hasFollowing = p.Following is not null,
             });
             var figures = passages.Any(p => p.Figures is { Count: > 0 })
-                ? "用 site_read(sectionId,imageId) 对照配图，imageReads 是已读次数。" : "";
+                ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
                 "\n以当前画面核实推进条件，区分历史推测和当前可见的任务提示。" + figures +
                 "反复无进展时用 site_search 的 topic 查具体障碍（如地名加地图），用 read_history 核对点击时画面，再用 send_to_lumine 纠偏。";
@@ -67,7 +69,7 @@ internal sealed partial class AdvisorTools
     /// <summary>无 URL 参数。自动联查或按站点查询时可指定返回数及页码。</summary>
     private static readonly JsonNode SiteSearch = JsonNode.Parse("""
         {"type":"function","function":{"name":"site_search",
-        "description":"Live guide lookup using public game terms. Provide a stepText and optional quest title to find series guides, or use topic alone for a specific obstacle without replacing the current step. Site can be bwiki or miyoushe.",
+        "description":"Live guide lookup using public game terms. Provide stepText and optional quest title to find both quest and series guides, or use topic alone for a specific obstacle without replacing the current step. Site can be bwiki or miyoushe.",
         "parameters":{"type":"object","properties":{
           "stepText":{"type":"string","description":"Visible step text without distance. Used for exact matching."},
           "topic":{"type":"string","description":"Separate live keyword search for a location, map, route or mechanic. Overrides stepText and query. Defaults to Miyoushe when configured. Open an article or its figures with site_read."},
@@ -82,7 +84,7 @@ internal sealed partial class AdvisorTools
     /// <summary>支持按文本定位，再按原页序号取配图。图像不会进入下一轮。</summary>
     private static readonly JsonNode SiteRead = JsonNode.Parse("""
         {"type":"function","function":{"name":"site_read",
-        "description":"Use sourceId from this turn's site_search to read a page, find an exact phrase, or open an imageId. For a matching section shown next to the current frame, use sectionId and its imageId to fetch the illustration directly. Choose one identifier type.",
+        "description":"Use sourceId from this turn's site_search to read a page, find an exact phrase, or open an imageId. For a section shown with the current frame, use sectionId alone to expand following paragraphs and image IDs, or sectionId with imageId for a picture. Choose one identifier type.",
         "parameters":{"type":"object","properties":{
           "sourceId":{"type":"integer","minimum":1},"sectionId":{"type":"integer","minimum":1},"find":{"type":"string"},
           "offset":{"type":"integer","minimum":0},"maxCharacters":{"type":"integer","minimum":1},
@@ -124,12 +126,13 @@ internal sealed partial class AdvisorTools
             var match = !string.IsNullOrWhiteSpace(step) && (source.Snippet.Contains(step, StringComparison.OrdinalIgnoreCase)
                 || source.Title.Contains(step, StringComparison.OrdinalIgnoreCase));
             return new { sourceId = id, source.Via, source.Title, source.Url, source.Snippet,
-                containsStep = match, article.RelatedLine, imageIds = article.SectionFigures?.Keys, article.FigureCount };
+                containsStep = match, article.RelatedLine, imageIds = article.SectionFigures?.Keys, article.FigureCount,
+                hasFollowing = article.Following is not null };
         }).ToArray();
         var matches = results.Count(r => r.containsStep);
         var sections = keep && !string.IsNullOrWhiteSpace(step) ? response.Articles
             .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet,
-                a.RelatedLine is null, a.SectionFigures))
+                a.RelatedLine is null, a.SectionFigures, Following: a.Following))
             .ToArray() : [];
         if (!isTopic && _lookup is not null)
             _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
@@ -155,15 +158,24 @@ internal sealed partial class AdvisorTools
             var slot = section.GetValue<int>();
             var figure = args["imageId"]?.GetValue<int>() ?? 0;
             if (args["sourceId"] is not null || StepPassages is not { } passages || _lookup is not null ||
-                slot < 1 || slot > passages.Length || passages[slot - 1].Figures is not { } sectionFigures ||
-                !sectionFigures.TryGetValue(figure, out var selected))
+                slot < 1 || slot > passages.Length)
                 return "Use a listed sectionId and imageId from the current frame, or a sourceId after a new search.";
+            var current = (_viewedPassages?.Passages ?? passages)[slot - 1];
+            if (args["imageId"] is null)
+            {
+                Log("section_read", new { sectionId = slot, hasFollowing = current.Following is not null });
+                return JsonSerializer.Serialize(new { sectionId = slot, current.Text, imageIds = current.Figures?.Keys,
+                    followingText = current.Following?.Text, followingImageIds = current.Following?.Figures?.Keys,
+                    current.ImageReads }, Json);
+            }
+            var selected = current.Figures?.GetValueOrDefault(figure) ?? current.Following?.Figures?.GetValueOrDefault(figure);
+            if (selected is null) return "Use a listed imageId from this section.";
             _webCalls++;
             var photo = await selected.Read(token).ConfigureAwait(false);
             var updated = (_viewedPassages?.Passages ?? passages).ToArray();
-            var counts = updated[slot - 1].ImageReads is { } prior ? new Dictionary<int, int>(prior) : [];
+            var counts = current.ImageReads is { } prior ? new Dictionary<int, int>(prior) : [];
             counts[figure] = counts.GetValueOrDefault(figure) + 1;
-            updated[slot - 1] = updated[slot - 1] with { ImageReads = counts };
+            updated[slot - 1] = current with { ImageReads = counts };
             _viewedPassages = input.LastStepSearch! with { Passages = updated };
             images.Add(new { type = "text", text = $"Public guide image (sectionId {slot}, imageId {figure}):" });
             images.Add(PublicImage(photo));
