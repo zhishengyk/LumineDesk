@@ -24,6 +24,21 @@ internal sealed class SessionHistory(long? imageBudget = null)
     /// <summary>跨运行的观察可凭此区分同号画面。</summary>
     internal string Run { get; } = Guid.NewGuid().ToString("N");
 
+    /// <summary>仅本局使用，跨暂停保留。旧工作者取消后不能再覆盖新观察的任务。</summary>
+    private string _trackedTask = "";
+
+    /// <summary>读取当前任务，或应用带依据的显式变更。普通建议和临时目标均不影响它。</summary>
+    internal string Track(TaskUpdate? update, CancellationToken token)
+    {
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (update is { Task: not null } && !string.IsNullOrWhiteSpace(update.Reason))
+                _trackedTask = update.Task.Trim();
+            return _trackedTask;
+        }
+    }
+
     /// <summary>记录模型输入图，与动作及决策统一为一开始的编号。</summary>
     internal void Capture(int index, double at, byte[] jpeg)
     {

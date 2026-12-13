@@ -151,6 +151,31 @@ public sealed class GuideToolTests
         Assert.Empty(result.Hint);
     }
 
+    /// <summary>观察与显式发送共享任务字段，模型收到的用户原始目标保持不变。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GoalAndTrackedTaskAreSeparateFromStepAndMessage(bool send)
+    {
+        var update = new TaskUpdate("Reach pier", "Map confirms pier");
+        var report = new { taskUpdate = update, objective = "Refill", message = "Follow the marker" };
+        var reply = send ? Call("send_to_lumine", report) : JsonSerializer.Serialize(new
+        {
+            choices = new[] { new { message = new { content = JsonSerializer.Serialize(report, JsonSerializerOptions.Web) } } },
+        });
+        var handler = new StubHandler().Json("/v1/chat/completions", reply);
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "Find port", [1], TrackedTask: "Reach harbor");
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        var data = JsonNode.Parse(request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal("Find port", data["goal"]!.GetValue<string>());
+        Assert.Equal("Reach harbor", data["trackedTask"]!.GetValue<string>());
+        Assert.Equal(update, result.TaskUpdate);
+        Assert.Equal("Refill", result.Objective);
+        Assert.Equal(send ? report.message : "", result.Hint);
+    }
+
     /// <summary>同轮多次检索与读网页不产生自动提示。只有模型显式调用才得到完整消息。</summary>
     [Fact]
     public async Task SearchFetchAndExplicitSubmissionShareOneTurn()

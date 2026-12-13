@@ -10,7 +10,7 @@ namespace LumineDesk.Core.Agent;
 public sealed record SupervisorStatus(string Phase, bool ObserveOnly = false, string Objective = "",
     string Evidence = "", string Plan = "", string Hint = "", string Outcome = "",
     string Search = "", GuideSource[]? Sources = null, int Delivered = 0, bool MemoryError = false, int ReadCount = 0,
-    int SearchCount = 0);
+    int SearchCount = 0, string Goal = "", string TrackedTask = "");
 
 /// <summary>每次游戏会话独立的助手。停用、接管与上下文重置都丢掉整个旧工作者。</summary>
 public sealed class SupervisorSession : IAgentMonitor, IDisposable

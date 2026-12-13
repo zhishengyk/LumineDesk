@@ -179,6 +179,8 @@ public sealed partial class SupervisorViewModel : ObservableObject
 
         var lines = new List<string> { T(snapshot.Phase) };
         if (snapshot.ObserveOnly) lines.Add(T("observeOnly"));
+        if (snapshot.Goal.Length > 0) lines.Add(T("goal") + snapshot.Goal);
+        if (snapshot.TrackedTask.Length > 0) lines.Add(T("trackedTask") + snapshot.TrackedTask);
         if (snapshot.Objective.Length > 0) lines.Add(T("objective") + snapshot.Objective);
         if (snapshot.Evidence.Length > 0) lines.Add(T("evidence") + snapshot.Evidence);
         if (snapshot.Plan.Length > 0) lines.Add(T("plan") + snapshot.Plan);

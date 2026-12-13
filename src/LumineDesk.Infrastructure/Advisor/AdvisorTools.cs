@@ -58,6 +58,10 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         "parameters":{"type":"object","properties":{
           "message":{"type":"string","minLength":1},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
+          "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
+            "properties":{"task":{"type":"string","description":"Exact task, step and destination. Empty to clear on completion."},
+            "reason":{"type":"string","description":"Evidence for the change."}},
+            "required":["task","reason"],"additionalProperties":false},
           "evidence":{"type":"string"},"plan":{"type":"string"},"outcome":{"type":"string"},
           "nextRead":{"type":"array","items":{"type":"object"}},"nextObservationSeconds":{"type":"number","minimum":0}
         },"required":["message"],"additionalProperties":false}}}
@@ -85,7 +89,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>允许模型自行决定下一次唤醒时间和预读。</summary>
     private sealed record Report(string? Message, string? State, string? Objective, string? Evidence,
         string? Plan, string? Expected, string? Outcome, bool? Replan, HistoryRead[]? NextRead,
-        double? NextObservationSeconds);
+        double? NextObservationSeconds, TaskUpdate? TaskUpdate);
 
     /// <summary>只有 send_to_lumine 产生可交接消息，普通 JSON 中出现 message 或 hint 也不会发送。</summary>
     public Assessment Finish(JsonObject data, bool send = false)
@@ -99,7 +103,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         var outcome = value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
-            value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds);
+            value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds,
+            value.TaskUpdate is { Task: not null } update && !string.IsNullOrWhiteSpace(update.Reason) ? update : null);
     }
 
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>

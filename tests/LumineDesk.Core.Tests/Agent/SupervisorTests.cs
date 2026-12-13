@@ -115,6 +115,44 @@ public sealed class SupervisorTests
         Assert.Equal(0, fake.Saves);
     }
 
+    /// <summary>跨接管保留同局追踪任务，临时目标和普通成功不会改写初始目标或任务。</summary>
+    [Fact]
+    public async Task TaskSurvivesDetoursAndPausesUntilExplicitChange()
+    {
+        var fake = new Replay();
+        using var session = new SupervisorSession(fake.Context(false), fake.Options);
+        session.OnStatus(new(AgentState.Running));
+        var change = new TaskUpdate("Reach the harbor", "Selected in journal");
+        fake.Answer = Stuck with { TaskUpdate = change };
+        session.Observe(fake, fake, [1]);
+        await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+        Assert.Equal(change.Task, session.Status.TrackedTask);
+        session.OnStatus(new(AgentState.UserTakeover));
+        session.OnStatus(new(AgentState.Running));
+        fake.Answer = Stuck with { Objective = "Find shelter", Outcome = "success" };
+        session.Observe(fake, fake, [2]);
+        await WaitUntil(() => Volatile.Read(ref fake.Saves) == 2);
+        Assert.Equal("goal", fake.LastInput!.Goal);
+        Assert.Equal(change.Task, fake.LastInput.TrackedTask);
+        Assert.Equal(change.Task, session.Status.TrackedTask);
+        Assert.Equal("Find shelter", session.Status.Objective);
+        Assert.Equal("goal", session.Status.Goal);
+    }
+
+    /// <summary>不继承另一局的目标，忽略缺少依据的变更，支持确认完成后清除。</summary>
+    [Fact]
+    public void TaskChangesBelongOnlyToOneRun()
+    {
+        var history = new SessionHistory();
+        Assert.Equal("A", history.Track(new("A", "journal"), default));
+        Assert.Equal("A", history.Track(new("B", ""), default));
+        Assert.Empty(new SessionHistory().Track(null, default));
+        Assert.Throws<OperationCanceledException>(() => history.Track(new("B", "late"), new(true)));
+        Assert.Equal("A", history.Track(null, default));
+        Assert.Equal("B", history.Track(new("B", "user switched"), default));
+        Assert.Empty(history.Track(new("", "completed"), default));
+    }
+
     /// <summary>一百次相似画面也不能挤掉此前已验证的成功尝试。</summary>
     [Fact]
     public void HistoryRetainsVerifiedAttemptsAndLastViews()
@@ -155,12 +193,17 @@ public sealed class SupervisorTests
         internal int Calls, Signatures, Loads, Saves;
         /// <summary>模拟模型主动申请当前画面。</summary>
         internal bool Refresh;
+        /// <summary>回放指定的本轮观察结果。</summary>
+        internal Assessment Answer = Stuck;
+        /// <summary>核对每次观察的初始目标和独立任务。</summary>
+        internal AdvisorInput? LastInput;
         /// <summary>创建与生产环境相同、采样间隔缩短的上下文。</summary>
         internal SupervisorContext Context(bool append) => new(this, this, this, this, "sample", "goal", append, append, default, 1);
         /// <inheritdoc />
         public async Task<Assessment> AssessAsync(SupervisorSettings settings, AdvisorInput input, CancellationToken token)
         {
             LastToken = token;
+            LastInput = input;
             Interlocked.Increment(ref Calls);
             if (Gate is not null) await Gate.Task;
             Returned.TrySetResult();
@@ -170,7 +213,7 @@ public sealed class SupervisorTests
                 Assert.Equal(2, next.FrameId);
                 return Stuck with { Replan = false };
             }
-            return Stuck;
+            return Answer;
         }
         /// <inheritdoc />
         public Task<bool> ProbeAsync(SupervisorSettings options, CancellationToken token) => throw new NotSupportedException();

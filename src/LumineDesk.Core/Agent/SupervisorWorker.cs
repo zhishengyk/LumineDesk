@@ -198,9 +198,10 @@ internal sealed class SupervisorWorker
 
         var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, History.Snapshot(history, frame.Id),
             _prefetch, frame.Id, frame.At, _settings.SearchEnabled ? _context.Search : null, Refresh,
-            _context.CanAppend, _context.CanReplan);
+            _context.CanAppend, _context.CanReplan, History.Track(null, token));
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
+        var trackedTask = History.Track(result.TaskUpdate, token);
         _prefetch = result.NextRead;
         var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";
         Interlocked.Exchange(ref _pending, null);
@@ -213,7 +214,7 @@ internal sealed class SupervisorWorker
         _status = new(phase, !_context.CanAppend, result.Objective, result.Evidence, result.Plan,
             result.Hint, result.Outcome, result.Sources is { Length: > 0 } ? "retrieved" : "", result.Sources,
             MemoryError: _status.MemoryError, ReadCount: _status.ReadCount + result.ReadCount,
-            SearchCount: _status.SearchCount + result.SearchCount);
+            SearchCount: _status.SearchCount + result.SearchCount, Goal: _context.Goal, TrackedTask: trackedTask);
         token.ThrowIfCancellationRequested();
         var updated = Remember(history, result, phase, frame.At, frame.Id, History.Run);
         if (updated >= 0) Persist(updated + 1, history[updated], token);
@@ -243,7 +244,8 @@ internal sealed class SupervisorWorker
             }
         }
 
-        history.Add(new(result.Objective, result.Evidence, result.Plan, "", "", result.Outcome, phase, at, frame, run));
+        history.Add(new(result.Objective, result.Evidence, result.Plan, "", "", result.Outcome, phase, at, frame, run,
+            result.TaskUpdate));
         return updated;
     }
 }
