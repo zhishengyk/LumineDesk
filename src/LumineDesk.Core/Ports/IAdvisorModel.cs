@@ -29,12 +29,15 @@ public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHi
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,
     string Hint, string Expected, string Outcome, HistoryRead[]? NextRead = null, int ReadCount = 0,
     bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null,
-    TaskUpdate? TaskUpdate = null, string? TurnId = null);
+    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
     string Expected, string Outcome, string State, double At = 0, int? FrameId = null, string? Run = null,
-    TaskUpdate? TaskUpdate = null, string? TurnId = null);
+    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null);
+
+/// <summary>仅保留实际匹配的原文。匹配不代表来源与任务相关，缺少引文时匹配状态为空。</summary>
+public sealed record GuideCitation(string Title, string Url, string? Quote, bool? QuoteFound);
 
 /// <summary>待附加到本轮图像之后的单次提示。</summary>
 public sealed record AdvisorHint(string Text, bool Replan, string? TurnId = null);

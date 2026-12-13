@@ -35,6 +35,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private readonly List<GuideSource> _sources = [];
     /// <summary>按来源保留模型选择的公开步骤原文，用于标注后续读页结果。</summary>
     private readonly Dictionary<int, string> _stepText = [];
+    /// <summary>本轮已交给模型的正文片段，仅用于验证引文，结束即释放。</summary>
+    private readonly Dictionary<int, List<string>> _pages = [];
     /// <summary>实际发起的搜索及正文请求次数。</summary>
     private int _webCalls;
     /// <summary>历史、模型输出和网页在输入中作为普通数据。</summary>
@@ -86,6 +88,9 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             "reason":{"type":"string","description":"Evidence for the change."}},
             "required":["task","reason"],"additionalProperties":false},
           "sourceIds":{"type":"array","items":{"type":"integer","minimum":1},"description":"Only sources used in this recommendation."},
+          "sourceEvidence":{"type":"array","description":"Brief exact supporting text from each used source.",
+            "items":{"type":"object","properties":{"sourceId":{"type":"integer","minimum":1},"quote":{"type":"string"}},
+            "required":["sourceId","quote"],"additionalProperties":false}},
           "evidence":{"type":"string"},"plan":{"type":"string"},"outcome":{"type":"string"},
           "nextRead":{"type":"array","items":{"type":"object"}},"nextObservationSeconds":{"type":"number","minimum":0}
         },"required":["message"],"additionalProperties":false}}}
@@ -118,7 +123,22 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>允许模型自行决定下一次唤醒时间和预读。</summary>
     private sealed record Report(string? Message, string? State, string? Objective, string? Evidence,
         string? Plan, string? Expected, string? Outcome, bool? Replan, HistoryRead[]? NextRead,
-        double? NextObservationSeconds, TaskUpdate? TaskUpdate, int[]? SourceIds);
+        double? NextObservationSeconds, TaskUpdate? TaskUpdate, int[]? SourceIds, Excerpt[]? SourceEvidence);
+
+    /// <summary>模型给出的单个来源编号和原文，必须与本轮已返回的数据核对。</summary>
+    private sealed record Excerpt(int SourceId, string? Quote);
+
+    /// <summary>未提供引文时保持未知。工作流不得把匹配当成任务完成或建议正确的凭据。</summary>
+    private GuideCitation Check(int id, Excerpt[]? excerpts)
+    {
+        var source = _sources[id - 1];
+        var quote = excerpts?.FirstOrDefault(e => e?.SourceId == id)?.Quote?.Trim();
+        if (string.IsNullOrEmpty(quote)) return new(source.Title, source.Url, null, null);
+        var found = source.Title.Contains(quote, StringComparison.Ordinal) ||
+            source.Snippet.Contains(quote, StringComparison.Ordinal) ||
+            (_pages.TryGetValue(id, out var pages) && pages.Any(p => p.Contains(quote, StringComparison.Ordinal)));
+        return new(source.Title, source.Url, found ? quote : null, found);
+    }
 
     /// <summary>只有 send_to_lumine 产生可交接消息，普通 JSON 中出现 message 或 hint 也不会发送。</summary>
     public Assessment Finish(JsonObject data, bool send = false)
@@ -132,12 +152,13 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         var outcome = value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
         var update = value.TaskUpdate is { Task: not null } change && !string.IsNullOrWhiteSpace(change.Reason) ? change : null;
         var adopted = value.SourceIds?.Where(id => id > 0 && id <= _sources.Count).Distinct().ToArray();
+        var citations = adopted?.Select(id => Check(id, value.SourceEvidence)).ToArray();
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
-            taskUpdate = update, sourceIds = adopted, value.Expected, value.NextObservationSeconds });
+            taskUpdate = update, sourceIds = adopted, citations, value.Expected, value.NextObservationSeconds });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds,
-            update, _turn);
+            update, _turn, citations);
     }
 
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>
@@ -265,6 +286,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 Log("web_fetch", new { call = _webCalls, sourceId, _sources[sourceId - 1].Url, offset, length });
                 var body = await input.Search!.FetchAsync(settings, _sources[sourceId - 1], offset, length, token)
                     .ConfigureAwait(false);
+                if (!_pages.TryGetValue(sourceId, out var fragments)) _pages[sourceId] = fragments = [];
+                fragments.Add(body);
                 var label = _stepText.GetValueOrDefault(sourceId);
                 bool? containsStep = label is null ? null : body.Contains(label, StringComparison.OrdinalIgnoreCase);
                 Log("page_read", new { call = _webCalls, sourceId, offset, characters = body.Length, containsStep });

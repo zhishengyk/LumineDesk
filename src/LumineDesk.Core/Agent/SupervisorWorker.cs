@@ -250,7 +250,7 @@ internal sealed class SupervisorWorker
         }
 
         history.Add(new(result.Objective, result.Evidence, result.Plan, "", "", result.Outcome, phase, at, frame, run,
-            result.TaskUpdate, result.TurnId));
+            result.TaskUpdate, result.TurnId, result.Citations));
         return updated;
     }
 }

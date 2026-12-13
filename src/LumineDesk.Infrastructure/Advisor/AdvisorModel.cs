@@ -22,8 +22,9 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
         goal is the user's original instruction and stays in force throughout the run. Follow it first.
         trackedTask is a working hypothesis from prior observations. Retain it during temporary interruptions,
         but challenge the attribution when a step stalls. A remembered title may belong to a prerequisite.
-        In either a JSON observation or send_to_lumine, set taskUpdate when you first confirm a task:
-        {"taskUpdate":{"task":"parent task and step","prerequisite":"required subtask and step","reason":"visible evidence"}}
+        In either a JSON observation or send_to_lumine, set taskUpdate when you first confirm a task.
+        When trackedTask is empty and a task or step becomes visible, record its exact label immediately,
+        even while progressing normally. Do not infer the parent title from a search result.
         Keep a blocking prerequisite separate from the parent. Preserve the parent when tracking a prerequisite.
         Omit prerequisite to keep it, or set it to "" when resolved or switching parents. Resume the parent.
         New decisions are newest first and may capture brief on-screen notices. Check them and the latest
@@ -43,7 +44,9 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
         visible check. If it was ignored or failed, address the cause and change the approach.
         To finish without sending anything, return a JSON observation:
         {"state":"progress|blocked|waiting|unknown|complete","objective":"","evidence":"","plan":"",
-         "outcome":"unknown|success|failed","nextRead":[]}
+         "outcome":"unknown|success|failed","nextRead":[],
+         "taskUpdate":{"task":"confirmed task or step","prerequisite":"blocking step if any","reason":"visible evidence"}}
+        Omit taskUpdate if unconfirmed or unchanged. Do not use the example placeholders as data.
         outcome refers to an earlier delivered suggestion. Optional nextRead contains read_history arguments
         to prefetch next time. Optional nextObservationSeconds sets the delay before the next observation.
         """;
@@ -56,7 +59,9 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
         未命中时可改用带引号的步骤、已确认任务类型、游戏版本、攻略站点或地区重查，或读正文找同义描述。
         查证该步骤属于哪个任务，必要时用 web_fetch 读正文。找不到同一步骤就换词重查，不要套用相邻步骤的攻略。
         前置任务单独查。已验证且进展正常时可以复用结果，不必重复打断。攻略和旧记忆不能推翻最新游戏提示。
-        在 evidence 记录实际依据，在 sourceIds 填本轮真正采用的来源编号，没采用填 []。无论观察或发送都适用。
+        无论观察或发送，仅采用确实支持本步骤的资料。画面已经给出答案、网页只有相同地名或任务不同，填 sourceIds: []。
+        若用到攻略，请在 evidence 说明具体依据，另填 "sourceIds":[编号],"sourceEvidence":[{"sourceId":编号,"quote":"简短原文"}]。
+        引文应直接支持建议。上轮 citations 中 quoteFound 只反映原文是否存在，不证明适用。编号仅限当轮。
         """;
 
     /// <inheritdoc />

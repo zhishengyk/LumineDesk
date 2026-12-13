@@ -239,6 +239,7 @@ public sealed class GuideToolTests
             var send = Call("send_to_lumine", new
             {
                 message = "查看任务日志", sourceIds = new[] { 1, 1, 99 },
+                sourceEvidence = new[] { new { sourceId = 1, quote = "source-page-text" } },
                 taskUpdate = new TaskUpdate("主线", "屏幕提示", "支线"),
             });
             transport.Json(chat, Call("web_search", new { query = "UID 123456789" }),
@@ -247,6 +248,7 @@ public sealed class GuideToolTests
                 configure: _ => transport.Json(chat, send))));
             var result = await new AdvisorModel(http, new(folder.FullName)).AssessAsync(_settings, input, default);
             Assert.Equal("支线", result.TaskUpdate!.Prerequisite);
+            Assert.True(Assert.Single(result.Citations!).QuoteFound);
             Assert.Equal(44, frame);
             var messages = JsonNode.Parse(transport.Requests.Last().Body)!["messages"]!.AsArray();
             Assert.Contains("先完成支线", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
@@ -264,6 +266,34 @@ public sealed class GuideToolTests
             Assert.Equal("[1]", last["data"]!["sourceIds"]!.ToJsonString());
         }
         finally { folder.Delete(true); }
+    }
+
+    /// <summary>静默观察同时记住任务和来源，已读取的正文不能证明其他来源含有相同内容。</summary>
+    [Fact]
+    public async Task ObservedCitationsAreCheckedAgainstTheirOwnSource()
+    {
+        const string chat = "/v1/chat/completions";
+        var transport = new StubHandler();
+        _settings.Provider = SearchProvider.FreeResearch;
+        using var http = new AdvisorHttp(transport);
+        var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http, new Plugin()));
+        const string reply = """
+            {"state":"progress","taskUpdate":{"task":"dialogue","reason":"journal"},
+             "sourceIds":[2,3,1],"sourceEvidence":[{"sourceId":2,"quote":"source-page-text"},{"sourceId":1,"quote":"end-of-result"}]}
+            """;
+        var final = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = reply } } } });
+        transport.Json(chat, Call("web_search", new { query = "public", count = 3 }),
+            configure: _ => transport.Json(chat, Call("web_fetch", new { sourceId = 1 }),
+            configure: _ => transport.Json(chat, final)));
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        Assert.Empty(result.Hint);
+        Assert.Equal("dialogue", result.TaskUpdate!.Task);
+        var citations = result.Citations!;
+        Assert.False(citations[0].QuoteFound);
+        Assert.Null(citations[0].Quote);
+        Assert.Null(citations[1].QuoteFound);
+        Assert.True(citations[2].QuoteFound);
+        Assert.Equal("end-of-result", citations[2].Quote);
     }
 
     /// <summary>普通文本、伪造的 hint 字段或无效网页编号不会导致发送或任意联网。</summary>
