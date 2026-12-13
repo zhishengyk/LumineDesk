@@ -684,9 +684,12 @@ public sealed class GuideToolTests
         });
         var handler = new StubHandler().Json("/v1/chat/completions", reply);
         using var http = new AdvisorHttp(handler);
-        var result = await new AdvisorModel(http).AssessAsync(_settings, new("game", "goal", [1], CanAppend: append), default);
+        var result = await new AdvisorModel(http).AssessAsync(_settings,
+            new("game", "goal", [1], CanAppend: append, PreviousReviewSeconds: 7.2), default);
         Assert.Equal(allow && append && send && delay ? (double?)5 : null, result.ReviewHoldSeconds);
         var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        var runtime = JsonNode.Parse(request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal(allow && append ? (double?)7.2 : null, runtime["previousReviewSeconds"]?.GetValue<double>());
         Assert.Equal(allow && append, request["tools"]!.ToString().Contains("reviewHoldSeconds", StringComparison.Ordinal));
     }
 

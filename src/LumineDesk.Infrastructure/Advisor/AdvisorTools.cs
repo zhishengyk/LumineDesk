@@ -307,7 +307,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             yield return TimedWait;
             var send = Send.DeepClone();
             send["function"]!["parameters"]!["properties"]!["reviewHoldSeconds"] = JsonNode.Parse("""
-                {"type":"number","minimum":0,"description":"Optional. After the hint is acknowledged, let play continue for nextObservationSeconds, then hold input for this many seconds to inspect the result. Requires both values. New hints resume play."}
+                {"type":"number","minimum":0,"description":"Optional. To inspect a transient screen, allow nextObservationSeconds for it to appear, then hold input for up to reviewHoldSeconds. Budget more than previousReviewSeconds for your reply. Play resumes on reply, error or expiry. Requires both values."}
                 """);
             yield return send;
         }

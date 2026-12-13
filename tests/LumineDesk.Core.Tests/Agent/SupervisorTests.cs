@@ -305,6 +305,59 @@ public sealed class SupervisorTests
         Assert.Equal("undelivered", fake.LastInput.PreviousObservation!.State);
     }
 
+    /// <summary>完整回复计时排除交接延迟。复查提前结束或报错即恢复，不取消普通等待和后续复查。</summary>
+    [Theory]
+    [InlineData("observed")]
+    [InlineData("failed")]
+    [InlineData("rescheduled")]
+    [InlineData("ordinary")]
+    [InlineData("expired")]
+    public async Task ReviewReportsActualDurationAndReleasesOnlyItsOwnHold(string mode)
+    {
+        var hold = Stuck with { NextObservationSeconds = 0, ReviewHoldSeconds = 30 };
+        var fake = new Replay { Answer = mode == "ordinary" ? hold with { Hint = "", WaitSeconds = 30 } : hold,
+            Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        fake.Options.AllowTimedWait = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            Assert.Null(fake.LastInput!.PreviousReviewSeconds);
+            fake.Now = 7.2;
+            fake.Gate.SetResult();
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.Answer = mode == "rescheduled" ? hold : Stuck with { Hint = "" };
+            fake.Now = 10;
+            var hint = worker.Offer([2], [0], 2);
+            if (mode == "ordinary") Assert.Null(hint);
+            else worker.Acknowledge(hint!);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [0], 3);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 2);
+            Assert.Equal(7.2, fake.LastInput!.PreviousReviewSeconds);
+            Assert.Equal(30, fake.LastInput.WaitRemainingSeconds);
+            fake.Now = mode == "expired" ? 41 : 17;
+            Assert.Equal(mode == "expired" ? 0 : 23, worker.WaitRemainingSeconds);
+            if (mode == "failed") fake.Gate.SetException(new InvalidOperationException("offline"));
+            else fake.Gate.SetResult();
+            if (mode == "rescheduled")
+            {
+                await WaitUntil(() => worker.NeedsFrame);
+                worker.Acknowledge(worker.Offer([4], [0], 4)!);
+            }
+            await WaitUntil(() => worker.NeedsFrame);
+            Assert.Equal(mode switch { "ordinary" => 23, "rescheduled" => 30, _ => 0 }, worker.WaitRemainingSeconds);
+        }
+        finally
+        {
+            fake.Gate!.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
     /// <summary>仅在已授权的成功交接后启动短暂复查。按回执时刻计时，过期后继续运行。</summary>
     [Theory]
     [InlineData(true)]

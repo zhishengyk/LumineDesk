@@ -87,6 +87,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
             input.StepMemory, input.StepDeliveries,
             lastFailedAttempt = tools.FailureSummary(),
             closestEarlierView = tools.EarlierSummary(input.ClosestEarlierView), input.WaitRemainingSeconds,
+            previousReviewSeconds = options.AllowTimedWait && input.CanAppend ? input.PreviousReviewSeconds : null,
             history = input.History?.Index,
             searchProvider = tools.CanSearch ? options.Provider.ToString() : null,
             lastStepSearch = tools.CanSearch ? input.LastStepSearch : null,

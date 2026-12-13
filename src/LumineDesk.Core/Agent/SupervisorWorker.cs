@@ -18,8 +18,8 @@ internal sealed class SupervisorWorker
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /// <summary>助手明确要求的等待区间，使用单调时间并以不可变引用整体发布。</summary>
-    private sealed record WaitWindow(double Start, double End);
+    /// <summary>显式要求的等待区间。只有复查等待随下一轮观察结束而提前释放。</summary>
+    private sealed record WaitWindow(double Start, double End, bool ForReview = false);
 
     /// <summary>会话依赖。</summary>
     private readonly SupervisorContext _context;
@@ -56,6 +56,9 @@ internal sealed class SupervisorWorker
 
     /// <summary>模型为当前步骤留下的现场记录。仅在观察线程读写，不作为建议或持久化历史。</summary>
     private string? _stepMemory;
+
+    /// <summary>最近一次成功观察的耗时，供助手估计复查用时，绝不直接改变等待时长。</summary>
+    private double? _previousReviewSeconds;
 
     /// <summary>助手已核对为失败的最近一次交接。切换步骤或前置后只可通过历史回看。</summary>
     private ProgressNote? _lastFailedAttempt;
@@ -197,7 +200,7 @@ internal sealed class SupervisorWorker
         {
             var start = _context.Clock.Now + ticket.ReviewAfter.Value;
             var end = start + ticket.ReviewHold.Value;
-            if (double.IsFinite(end)) _wait = new(start, end);
+            if (double.IsFinite(end)) _wait = new(start, end, ForReview: true);
         }
         Interlocked.Increment(ref _delivered);
         ticket.Receipt.TrySetResult((ticket.Frame, null));
@@ -244,13 +247,12 @@ internal sealed class SupervisorWorker
             {
                 token.ThrowIfCancellationRequested();
                 var delay = TimeSpan.FromMilliseconds(_context.IntervalMs);
+                var prior = _wait;
                 try
                 {
                     var next = await AnalyzeAsync(frame, history, token);
                     if (next is >= 0 && next.Value < TimeSpan.MaxValue.TotalSeconds)
                         delay = TimeSpan.FromSeconds(next.Value);
-                    var remaining = WaitRemainingSeconds;
-                    if (remaining > 0 && remaining < delay.TotalSeconds) delay = TimeSpan.FromSeconds(remaining);
                     failures = 0;
                 }
                 catch (Exception) when (!token.IsCancellationRequested)
@@ -259,7 +261,14 @@ internal sealed class SupervisorWorker
                     _status = _status with { Phase = "error" };
                     failures = Math.Min(failures + 1, 3);
                 }
+                finally
+                {
+                    // 交接后有可能已经安排了下一次复查。只释放进入本轮时的复查，保留新的计时和普通等待。
+                    if (prior is { ForReview: true } && ReferenceEquals(prior, _wait)) _wait = null;
+                }
 
+                var remaining = WaitRemainingSeconds;
+                if (remaining > 0 && remaining < delay.TotalSeconds) delay = TimeSpan.FromSeconds(remaining);
                 if (failures > 0) delay = TimeSpan.FromMilliseconds(_context.IntervalMs << failures);
                 // 长等待拆成可取消的计时段，以适配 Task.Delay 的平台计时器范围。
                 while (delay > TimeSpan.FromMilliseconds(int.MaxValue))
@@ -300,8 +309,11 @@ internal sealed class SupervisorWorker
             _lastFailedAttempt,
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
-            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep);
+            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
+            _previousReviewSeconds);
+        var started = _context.Clock.Now;
         var result = await _context.Model.AssessAsync(_settings, input, token);
+        _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence);

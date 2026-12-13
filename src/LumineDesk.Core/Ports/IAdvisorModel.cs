@@ -12,7 +12,7 @@ public interface IAdvisorModel
     Task<bool> ProbeAsync(SupervisorSettings options, CancellationToken token);
 }
 
-/// <summary>单次观察的只读输入。预读范围来自模型上一次明确返回的请求。</summary>
+/// <summary>单次观察的只读输入。PreviousReviewSeconds 是上次完整观察的耗时，含工具调用，不含采样间隔和交接等待。</summary>
 public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdvisorHistory? History = null,
     HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, IGuideSearch? Search = null,
     Func<CancellationToken, Task<AdvisorView>>? Refresh = null, bool CanAppend = true, bool CanReplan = true,
@@ -22,7 +22,7 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null,
     TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
     GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0,
-    SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null);
+    SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null, double? PreviousReviewSeconds = null);
 
 /// <summary>其他运行中进入某一步时记录的任务原文和当时的依据，不代表本局已确认。</summary>
 public sealed record PriorStep(string StepText, string Reason, double At);
