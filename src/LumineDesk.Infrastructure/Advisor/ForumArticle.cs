@@ -30,9 +30,9 @@ internal static class ForumArticle
         var raw = rendered.Trim();
         var preview = Field(post, "content");
         if (raw.Length == 0 && preview.Length == 0) return null;
-        var snippet = Section(raw, label);
+        var snippet = Section(raw, label, out var numbered);
         var related = snippet is null ? RelatedLine(raw, label) : null;
-        if (related is not null) snippet = Section(raw, related);
+        if (related is not null) snippet = Section(raw, related, out numbered);
         var hasSection = snippet is not null && snippet != raw;
         // 插图位置来自实际的富文本操作，正文中手写的「图号」不会授予读取权限。
         Dictionary<int, GuideFigure>? nearby = null;
@@ -48,7 +48,7 @@ internal static class ForumArticle
                 var pos = positions[i];
                 if (pos < start || pos >= end) continue;
                 // 相邻插图同属一个图组。图组后的新文字可能已是另一段，仍可按原编号展开。
-                if (hasSection && last >= 0 && !rendered.AsSpan(last, pos - last).IsWhiteSpace())
+                if (hasSection && !numbered && last >= 0 && !rendered.AsSpan(last, pos - last).IsWhiteSpace())
                 {
                     (later ??= []).Add(i + 1, figures[i]);
                     continue;
@@ -56,7 +56,7 @@ internal static class ForumArticle
                 (nearby ??= []).Add(i + 1, figures[i]);
                 last = rendered.IndexOf('\n', pos);
             }
-            if (hasSection && last >= 0 && last < end && !rendered.AsSpan(last, end - last).IsWhiteSpace())
+            if (hasSection && !numbered && last >= 0 && last < end && !rendered.AsSpan(last, end - last).IsWhiteSpace())
             {
                 following = new(rendered[last..end].Trim(), later);
                 snippet = rendered[start..last].Trim();
@@ -141,9 +141,29 @@ internal static class ForumArticle
         return similar;
     }
 
-    /// <summary>返回命中的小节，完整正文和图号仍可按需读取。无匹配时不把标题当正文。</summary>
-    internal static string? Section(string text, string label)
+    /// <summary>仅当下一标题在同一层级递增时才确认图文边界。未编号段落仍按首个图组预览。</summary>
+    private static bool ConsecutiveHeadings(ReadOnlySpan<char> first, ReadOnlySpan<char> next)
     {
+        const string heading = @"\A(?<bullet>[·•]?)(?<parent>(?:[0-9]+[.．])*)(?<index>[0-9]+)(?:[、.．](?![0-9])|(?=\p{L}))";
+        // 只复制需要匹配的标题行，避免复制后续整篇攻略。
+        static Match Title(ReadOnlySpan<char> part)
+        {
+            var line = part.TrimStart();
+            var end = line.IndexOf('\n');
+            return Regex.Match((end < 0 ? line : line[..end]).ToString(), heading, RegexOptions.None, TimeSpan.FromSeconds(1));
+        }
+        var left = Title(first);
+        var right = Title(next);
+        return left.Success && right.Success && left.Groups["bullet"].Value == right.Groups["bullet"].Value &&
+            left.Groups["parent"].Value == right.Groups["parent"].Value &&
+            int.TryParse(left.Groups["index"].Value, out var a) && int.TryParse(right.Groups["index"].Value, out var b) &&
+            b > 0 && a == b - 1;
+    }
+
+    /// <summary>返回命中小节及其编号边界。全文和配图仍可按需读取。</summary>
+    private static string? Section(string text, string label, out bool numbered)
+    {
+        numbered = false;
         if (string.IsNullOrWhiteSpace(label)) return null;
         var hit = text.IndexOf(label, StringComparison.OrdinalIgnoreCase);
         if (hit < 0) return null;
@@ -151,6 +171,9 @@ internal static class ForumArticle
         var next = Regex.Match(text[(hit + label.Length)..], @"\n[ \t]*(?:[·•]?\d+[、.．]|[·•]\d+(?=\p{L})|[（(][一二三四五六七八九十]+[）)]|\r?\n)",
             RegexOptions.None, TimeSpan.FromSeconds(1));
         var end = next.Success ? hit + label.Length + next.Index : text.Length;
+        // 插图末尾和下一标题开头可能各有一个换行，跨过空白后再确认下一行是否为连续编号。
+        if (next.Success)
+            numbered = ConsecutiveHeadings(text.AsSpan(start, end - start), text.AsSpan(end));
         return text[start..end].Trim();
     }
 }

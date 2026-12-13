@@ -217,7 +217,7 @@ public sealed class CommunitySearchTests
         var reads = 0;
         var rich = JsonSerializer.Serialize(new object[]
         {
-            new { insert = "导语\n·9.回到广场\n参考下图\n" },
+            new { insert = "导语\n回到广场\n参考下图\n" },
             new { insert = new { image = "east" } }, new { insert = "\r\n" },
             new { insert = new { image = "west" } }, new { insert = "进入遗迹\n" },
             new { insert = new { image = "ruin" } }, new { insert = "·10调查墙壁\n" },
@@ -255,6 +255,35 @@ public sealed class CommunitySearchTests
         await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 4 }), [], default);
         Assert.Equal(1, reads);
         Assert.Equal(1, Assert.Single(tools.Finish(new()).Lookup!.Passages!).ImageReads![3]);
+    }
+
+    /// <summary>连续的同级标题之间保留所有图组。跳号、章节变化和普通正文不能证明整个后文仍属本步。</summary>
+    [Theory]
+    [InlineData("7.", "8.", true)]
+    [InlineData("·11.", "·12.", true)]
+    [InlineData("·9.", "·10", true)]
+    [InlineData("2.9、", "2.10、", true)]
+    [InlineData("2.9、", "3.10、", false)]
+    [InlineData("7.", "9.", false)]
+    [InlineData("", "8.", false)]
+    public void ConsecutiveSectionsKeepAllTheirOwnIllustrations(string start, string end, bool complete)
+    {
+        var rich = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = $"导语\n{start}前往钟楼\n从大门进\n" }, new { insert = new { image = "door" } },
+            new { insert = "①上楼\n" }, new { insert = new { image = "stairs" } },
+            new { insert = "②敲钟\n" }, new { insert = new { image = "bell" } },
+            new { insert = $"\n{end}回到广场\n" }, new { insert = new { image = "exit" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "62", subject = "找路", structured_content = rich } });
+        var article = ForumArticle.Parse(hit, "前往钟楼", (_, caption) =>
+            new GuideFigure(caption, _ => throw new InvalidOperationException()))!;
+        Assert.Equal(complete, article.Source.Snippet.Contains("②敲钟"));
+        Assert.Equal(complete ? 3 : 1, article.SectionFigures!.Count);
+        Assert.DoesNotContain("回到广场", article.Source.Snippet);
+        if (complete) Assert.Null(article.Following);
+        else Assert.Equal([2, 3], article.Following!.Figures!.Keys);
     }
 
     /// <summary>不同章节有同名步骤时采用模型给出的任务名，避免默认选错第一个词条。</summary>
