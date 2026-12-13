@@ -299,6 +299,45 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>仅助手写入的本局记录跨越换步和前置，省略保留、空串清除。新工作者不继承。</summary>
+    [Fact]
+    public async Task SessionNotesFollowOnlyTheirWorker()
+    {
+        var fake = new Replay();
+        (string Task, string? Prerequisite, string? Write, string? Expected)[] turns =
+        [
+            ("Road", null, " Bridge on left ", null),
+            ("Hall", null, null, "Bridge on left"),
+            ("Hall", "Unlock", "Bell upstairs", "Bridge on left"),
+            ("", "", null, "Bell upstairs"),
+            ("Road", null, " ", "Bell upstairs"),
+            ("Road", null, "Back road", null),
+        ];
+        var i = 0;
+        foreach (var run in new[] { turns, turns[..1] })
+        {
+            var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+            try
+            {
+                foreach (var (task, prerequisite, write, expected) in run)
+                {
+                    fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0,
+                        TaskUpdate = new(task, "Journal", prerequisite), SessionMemory = write };
+                    await WaitUntil(() => worker.NeedsFrame);
+                    Assert.Null(worker.Offer([1], [1], ++i));
+                    await WaitUntil(() => Volatile.Read(ref fake.Saves) == i);
+                    Assert.Equal(expected, fake.LastInput!.SessionMemory);
+                    Assert.Null(fake.LastInput.StepMemory);
+                }
+            }
+            finally
+            {
+                worker.Stop();
+                await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
     /// <summary>只保留首次追踪时的进度作比较，同名步骤内改写现场记忆不会覆盖起点。前置或任务变化后不再携带。</summary>
     [Theory]
     [InlineData("progress", "Found two clues")]

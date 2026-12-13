@@ -54,9 +54,10 @@ internal sealed partial class AdvisorTools
             attempt = verify ? note.Attempt : null, expected = verify ? note.Expected : null };
     }
 
-    /// <summary>相似画面用于定位历史，不重复展示当时的猜测。</summary>
+    /// <summary>相似画面只附当时判为成功的实际结果，省略旧的计划、指令和预期。</summary>
     internal object? EarlierSummary(EarlierView? earlier) => earlier is null || !CompactNotes ? earlier :
-        new { earlier.ObservationId, earlier.FrameId, earlier.SecondsAgo, earlier.MeanPixelDifference, earlier.Outcome };
+        new { earlier.ObservationId, earlier.FrameId, earlier.SecondsAgo, earlier.MeanPixelDifference, earlier.Outcome,
+            outcomeEvidence = earlier.Outcome == "success" ? earlier.OutcomeEvidence : null };
 
     /// <summary>当前图之前显示本步资料，明确区分历史文字和当前观察。</summary>
     internal string FrameReview
@@ -75,7 +76,7 @@ internal sealed partial class AdvisorTools
             var figures = passages.Any(p => p.Figures is { Count: > 0 })
                 ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return notice + "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
-                "\n用界面原文和实际落点核实进展，画面重叠不代表到达。" + figures +
+                "\n画面重叠不代表到达，攻略称呼可能与界面不同。重访可用 read_history(kind=observations,find=地标,outcome=success,count=条数) 核对实际落点。" + figures +
                 "受阻先用 site_search(topic) 核对操作对象的实际标识。宜搜「具体目标名+动词」，去掉游戏名、上级地名和修饰语。";
         }
     }

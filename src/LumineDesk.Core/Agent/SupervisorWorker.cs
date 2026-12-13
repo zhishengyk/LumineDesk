@@ -57,6 +57,9 @@ internal sealed class SupervisorWorker
     /// <summary>模型为当前步骤留下的现场记录。仅在观察线程读写，不作为建议或持久化历史。</summary>
     private string? _stepMemory;
 
+    /// <summary>仅由观察模型明确写入的跨步骤记录。与工作者同寿命，不写入 ProgressNote。</summary>
+    private string? _sessionMemory;
+
     /// <summary>最近一次成功观察的耗时，供助手估计复查用时，绝不直接改变等待时长。</summary>
     private double? _previousReviewSeconds;
 
@@ -368,7 +371,8 @@ internal sealed class SupervisorWorker
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
-            _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null);
+            _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
+            _sessionMemory);
         var started = _context.Clock.Now;
         var result = await _context.Model.AssessAsync(_settings, input, token);
         _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
@@ -388,6 +392,8 @@ internal sealed class SupervisorWorker
         if (result.StepMemory is { } memory)
             _stepMemory = string.IsNullOrWhiteSpace(memory) ? null : memory.Trim();
         if (trackedTask.Length == 0 || result.State == "complete") _stepMemory = null;
+        if (result.SessionMemory is { } shared)
+            _sessionMemory = string.IsNullOrWhiteSpace(shared) ? null : shared.Trim();
         _lastStepSearch = result.Lookup ?? (trackedTask == input.TrackedTask &&
             History.Prerequisite == input.Prerequisite ? _lastStepSearch : null);
         // 检索期间可能已换步。只有与实际追踪文字相同的小节可以留在下一次观察里。

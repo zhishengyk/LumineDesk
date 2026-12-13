@@ -450,6 +450,25 @@ public sealed class AdvisorApiTests
         Assert.Contains("\"goalChangeAtStart\":\"Two clues collected\"", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
     }
 
+    /// <summary>站内资料命中时，近似画面仅预送已成功的结果，旧的计划和预期均不重复。</summary>
+    [Theory]
+    [InlineData("success", true)]
+    [InlineData("failed", false)]
+    [InlineData("pending", false)]
+    [InlineData(null, false)]
+    public void MatchedSceneKeepsOnlySuccessfulOutcomeEvidence(string? outcome, bool show)
+    {
+        _options.Provider = SearchProvider.Community;
+        using var http = new AdvisorHttp(new StubHandler());
+        var search = new GuideLookup("Route", "Return", 1, 1, false, Passages: [new("Route", "Enter", true)]);
+        var tools = new AdvisorTools(_options, new("game", "goal", [1], new History(),
+            TrackedTask: "Return", Search: new GuideSearch(http), LastStepSearch: search));
+        var earlier = new EarlierView(12, 42, 30, 9, "old guess", "old hint", "old expectation", outcome, "Gate unlocked");
+        var text = JsonSerializer.Serialize(tools.EarlierSummary(earlier));
+        Assert.Equal(show, text.Contains("Gate unlocked"));
+        Assert.DoesNotContain("old ", text);
+    }
+
     /// <summary>来源画面淘汰后仍可比较当前与开始时的真实时间和文字。重新取图按最新时间计算。</summary>
     [Fact]
     public async Task CurrentAndRefreshedFramesShowElapsedTimeAfterImageEviction()

@@ -23,7 +23,7 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     TaskOrigin? TaskStart = null, EarlierView? ClosestEarlierView = null, bool AllowReferenceUpdates = false,
     GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0,
     SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null, double? PreviousReviewSeconds = null,
-    Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null);
+    Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null, string? SessionMemory = null);
 
 /// <summary>其他运行中进入某一步时记录的任务原文和当时的依据，不代表本局已确认。</summary>
 public sealed record PriorStep(string StepText, string Reason, double At);
@@ -64,7 +64,7 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null,
     TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null,
     GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
-    GuideLookup? Lookup = null, string? StepMemory = null);
+    GuideLookup? Lookup = null, string? StepMemory = null, string? SessionMemory = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,

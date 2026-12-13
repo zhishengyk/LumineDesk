@@ -281,6 +281,36 @@ public sealed class GuideToolTests
         Assert.Empty(note.Hint);
     }
 
+    /// <summary>两种交接方式都允许助手维护跨步骤记录。日志不保存内容，游戏模型仅收到显式建议。</summary>
+    [Theory]
+    [InlineData("record_observation", "")]
+    [InlineData("send_to_lumine", "Walk")]
+    public async Task AssistantSessionNotesStayOutOfHintsAndTrace(string tool, string hint)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var handler = new StubHandler().Json("/v1/chat/completions", Call(tool,
+                new { message = "Walk", sessionMemory = "Side entrance" }));
+            using var http = new AdvisorHttp(handler);
+            var input = new AdvisorInput("game", "goal", [1], SessionMemory: "Old bridge");
+            var response = await new AdvisorModel(http, new AdvisorTrace(directory.FullName)).AssessAsync(_settings, input, default);
+            var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+            var data = JsonNode.Parse(request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.Equal("Old bridge", data["sessionMemory"]!.GetValue<string>());
+            var schema = request["tools"]!.AsArray().Single(t => t!["function"]!["name"]!.ToString() == tool);
+            Assert.NotNull(schema!["function"]!["parameters"]!["properties"]!["sessionMemory"]);
+            Assert.Equal("Side entrance", response.SessionMemory);
+            Assert.Null(response.StepMemory);
+            Assert.Equal(hint, response.Hint);
+            var log = File.ReadAllText(Assert.Single(directory.GetFiles("*.jsonl")).FullName);
+            Assert.Contains("\"hasSessionMemory\":true", log);
+            Assert.DoesNotContain("Old bridge", log);
+            Assert.DoesNotContain("Side entrance", log);
+        }
+        finally { directory.Delete(true); }
+    }
+
     /// <summary>计划和发送分开记录。只有上轮未交接时才提示，绝不自动产生消息。</summary>
     [Fact]
     public void BlockedPlanFeedbackFollowsDeliveryReceipt()

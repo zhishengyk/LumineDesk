@@ -234,6 +234,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
           "message":{"type":"string","minLength":1,"description":"Brief next action for the current scene and its visible result."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
           "stepMemory":{"type":"string","description":"Replace your brief record of completed items, verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
+          "sessionMemory":{"type":"string","description":"Replace your brief notes on verified landmarks and results useful across steps this run. Omit to keep, empty to clear."},
           "goalChange":{"type":"string","description":"Visible change toward the goal for progress or completion."},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
             "properties":{"stepText":{"type":"string","description":"Copy the tracker or journal step verbatim. Exclude the user goal, notifications, distance and changing counts. Empty to clear on completion."},
@@ -360,7 +361,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             comparisonFrame = input.History?.Comparison?.Earlier.Id, comparisonSeconds = input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
-            hasStepMemory = input.StepMemory is not null, input.StepDeliveries, stepPassages = StepPassages?.Length ?? 0,
+            hasStepMemory = input.StepMemory is not null, hasSessionMemory = input.SessionMemory is not null,
+            input.StepDeliveries, stepPassages = StepPassages?.Length ?? 0,
             hasUnverifiedStep = IsCommunity && CanSearch && input.UnverifiedStep is not null &&
                 string.IsNullOrWhiteSpace(input.TrackedTask) && input.LastStepSearch is null,
             previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
@@ -374,7 +376,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     private sealed record Report(string? Message, string? State, string? Objective, string? Evidence,
         string? Plan, string? Expected, string? Outcome, bool? Replan, HistoryRead[]? NextRead,
         double? NextObservationSeconds, StepReport? TaskUpdate, int[]? SourceIds, Excerpt[]? SourceEvidence,
-        string? GoalChange, double? ReviewHoldSeconds, string? StepMemory);
+        string? GoalChange, double? ReviewHoldSeconds, string? StepMemory, string? SessionMemory);
 
     /// <summary>模型给出的单个来源编号和原文，必须与本轮已返回的数据核对。</summary>
     private sealed record Excerpt(int SourceId, string? Quote);
@@ -418,7 +420,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
-            Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory);
+            Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory, SessionMemory: value.SessionMemory);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
