@@ -27,9 +27,19 @@ internal sealed partial class AdvisorTools
     /// <summary>提供原始历史读取接口时，可只预送交接状态，防止过去的路线猜测被当成当前画面。</summary>
     internal bool CompactNotes => StepPassages is not null && input.History is not null;
 
-    /// <summary>只省略历史正文。保留状态和帧号，模型可从 observations 读取完整记录。</summary>
-    internal object? NoteSummary(ProgressNote? note) => note is null || !CompactNotes ? note :
-        new { note.FrameId, note.TurnId, note.At, note.State, note.Outcome };
+    /// <summary>当前回执必须在本局本步送达。换步后已送达数重置，旧建议不能当作新步骤的待核对操作。</summary>
+    private bool PendingDelivery => input.LastDelivery is { Outcome: "pending" } last &&
+        (!CompactNotes || (last.Run == input.History!.Index.Run && input.StepDeliveries > 0 &&
+            last.FrameId >= (input.TaskStart?.FrameId ?? 1)));
+
+    /// <summary>保留本步待核对建议和预期，既往推测仍由助手按需读取。</summary>
+    internal object? NoteSummary(ProgressNote? note, bool delivery = false)
+    {
+        if (note is null || !CompactNotes) return note;
+        var verify = delivery && PendingDelivery;
+        return new { note.FrameId, note.TurnId, note.At, note.State, note.Outcome,
+            attempt = verify ? note.Attempt : null, expected = verify ? note.Expected : null };
+    }
 
     /// <summary>相似画面用于定位历史，不重复展示当时的猜测。</summary>
     internal object? EarlierSummary(EarlierView? earlier) => earlier is null || !CompactNotes ? earlier :
@@ -51,7 +61,7 @@ internal sealed partial class AdvisorTools
                 ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
                 "\n以当前画面核实推进条件，区分历史推测和当前可见的任务提示。" + figures +
-                "反复无进展时用 site_search 的 topic 查具体障碍（如地名加地图），用 read_history 核对点击时画面，再用 send_to_lumine 纠偏。";
+                "重复受阻时用 site_search 的 topic 查具体障碍。用 read_history 核对操作时画面，纠偏时说明区分相似选项的标志。";
         }
     }
 

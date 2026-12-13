@@ -146,6 +146,37 @@ public sealed class AdvisorApiTests
         }
     }
 
+    /// <summary>精简观察仍需验证刚送达的建议。上局、上步和已结算的建议不能再认领本次结果。</summary>
+    [Theory]
+    [InlineData("run", 1, 10, "pending", true)]
+    [InlineData("run", 0, 10, "pending", false)]
+    [InlineData("run", 1, 21, "pending", false)]
+    [InlineData("other", 1, 10, "pending", false)]
+    [InlineData("run", 1, 10, "success", false)]
+    public async Task LiveGuidesPreserveOnlyThePendingStepExpectation(string run, int deliveries, int start,
+        string outcome, bool current)
+    {
+        _options.Provider = SearchProvider.Community;
+        var handler = new StubHandler().Json("/v1/chat/completions",
+            """{"choices":[{"message":{"content":"{\"outcome\":\"failed\",\"evidence\":\"door is closed\"}"}}]}""");
+        using var http = new AdvisorHttp(handler);
+        var note = new ProgressNote("old", "prior guess", "prior plan", "ring bell", "gate opens",
+            outcome, "attempt", FrameId: 17, Run: run);
+        var lookup = new GuideLookup("Trip", "Open gate", 1, 1, false, Passages: [new("Trip", "Test the bell", true)]);
+        var input = new AdvisorInput("game", "goal", [1], new History(), At: 21, Search: new GuideSearch(http),
+            TrackedTask: "Open gate", LastDelivery: note, LastStepSearch: lookup, TaskStart: new(start, 5, "old guess"),
+            StepDeliveries: deliveries);
+        var assessment = await new AdvisorModel(http).AssessAsync(_options, input, default);
+        var payload = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        var text = payload["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>();
+        var delivery = JsonNode.Parse(text)!["lastDelivery"]!;
+        Assert.Equal(current ? "ring bell" : null, delivery["attempt"]?.GetValue<string>());
+        Assert.Equal(current ? "gate opens" : null, delivery["expected"]?.GetValue<string>());
+        Assert.Equal(current ? "failed" : "unknown", assessment.Outcome);
+        Assert.DoesNotContain("prior guess", text);
+        Assert.DoesNotContain("prior plan", text);
+    }
+
     /// <summary>同一步的资料贴近当前帧，过去的文字由助手选择调阅。仍能看到回执状态与计时。</summary>
     [Fact]
     public async Task CommunityPassagesAreOnlyPrefilledForTheAssistant()

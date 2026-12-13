@@ -361,7 +361,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         var state = value.State is "blocked" or "complete" or "progress" or "waiting" ? value.State : "unknown";
         var goalChange = string.IsNullOrWhiteSpace(value.GoalChange) ? null : value.GoalChange.Trim();
         if (state is "progress" or "complete" && goalChange is null) state = "unknown";
-        var outcome = input.LastDelivery?.Outcome == "pending" && !string.IsNullOrWhiteSpace(value.Evidence) &&
+        var outcome = PendingDelivery && !string.IsNullOrWhiteSpace(value.Evidence) &&
             value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
         var reviewHoldSeconds = send && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
             value.NextObservationSeconds is >= 0 and < double.PositiveInfinity &&
