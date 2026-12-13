@@ -84,8 +84,20 @@ internal sealed class SupervisorWorker
     /// <summary>只在后台准备好时申请下一帧，避免每帧计算签名。</summary>
     private int _sampleRequested = 1;
 
-    /// <summary>只有采样或领取建议时才需要访问像素。</summary>
+    /// <summary>后台主动申请的新画面或等待交接的建议。</summary>
     internal bool NeedsFrame => Volatile.Read(ref _sampleRequested) != 0 || Volatile.Read(ref _pending) is not null;
+
+    /// <summary>只由推理线程维护，复用助手最近一次实际取图的签名，不另存图像。</summary>
+    private int[] _observationSignature = [];
+
+    /// <summary>图像压缩后缩小到这一字节数时核对一次，避免逐帧计算或反复测同一段加载画面。</summary>
+    private int _probeBytes;
+
+    /// <summary>上次取图后首次由签名核实的中途转场。模型重新取图时清除。</summary>
+    private int? _transitionFrame;
+
+    /// <summary>大小变化仅触发采样。是否过期仍由画面签名判定。</summary>
+    internal bool NeedsSignature(int bytes) => NeedsFrame || bytes > 0 && bytes <= _probeBytes;
 
     /// <summary>等待本轮模型回执的建议。</summary>
     private Ticket? _inflight;
@@ -139,6 +151,15 @@ internal sealed class SupervisorWorker
         _ = Completion.ContinueWith(_ => _stop.Dispose(), TaskScheduler.Default);
     }
 
+    /// <summary>中途核对和交接使用同一场景变化阈值。调用方保证两个签名等长且非空。</summary>
+    private static bool SceneChanged(int[] reference, int[] signature)
+    {
+        var delta = 0L;
+        for (var i = 0; i < signature.Length; i++)
+            delta += Math.Abs((long)signature[i] - reference[i]);
+        return delta > signature.Length * 255 * ActionContinuity.SceneChangeMotion;
+    }
+
     /// <summary>非阻塞发布帧，且仅在画面相近时领取建议。</summary>
     internal AdvisorHint? Offer(byte[] jpeg, int[] signature, int frameId = 0, double? capturedAt = null)
     {
@@ -150,23 +171,38 @@ internal sealed class SupervisorWorker
         var sample = new Sample(jpeg, signature, _context.Clock.Now, frameId, capturedAt ?? _context.Clock.UnixNow);
         if (Interlocked.Exchange(ref _sampleRequested, 0) != 0)
         {
+            _observationSignature = signature;
+            _transitionFrame = null;
+            _probeBytes = _context.CanAppend ? jpeg.Length / 2 : 0;
             _frames.Writer.TryWrite(sample);
         }
         var ticket = Interlocked.Exchange(ref _pending, null);
-        if (ticket is null) return null;
+        if (ticket is null)
+        {
+            if (jpeg.Length == 0 || jpeg.Length > _probeBytes) return null;
+            _probeBytes = jpeg.Length / 2;
+            if (signature.Length > 0 && signature.Length == _observationSignature.Length &&
+                SceneChanged(_observationSignature, signature))
+            {
+                _transitionFrame = frameId;
+                _probeBytes = 0;
+            }
+            return null;
+        }
+        _probeBytes = 0;
         if (signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
         {
             ticket.Receipt.TrySetResult((sample, "画面签名不可用，建议未送达。"));
             return null;
         }
 
-        var delta = 0L;
-        for (var i = 0; i < signature.Length; i++)
+        if (_transitionFrame is { } transition)
         {
-            delta += Math.Abs((long)signature[i] - ticket.Frame.Signature[i]);
+            ticket.Receipt.TrySetResult((sample, $"交接前画面已改变（中途第 {transition} 帧），建议未送达。"));
+            return null;
         }
 
-        if (delta > signature.Length * 255 * ActionContinuity.SceneChangeMotion || _stop.IsCancellationRequested)
+        if (SceneChanged(ticket.Frame.Signature, signature) || _stop.IsCancellationRequested)
         {
             ticket.Receipt.TrySetResult((sample, "交接前画面已改变，建议未送达。"));
             return null;

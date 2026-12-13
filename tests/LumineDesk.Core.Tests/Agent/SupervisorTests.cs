@@ -92,6 +92,74 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>模拟长回复期间经过低细节画面。首尾相近时也要核实中途签名，大小变化本身不能拒收。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CheckIntermediateTransitionBeforeReleasingHintOrWait(bool changed, bool wait)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new Replay { Gate = gate, Answer = wait ? Stuck with { Hint = "", WaitSeconds = 40 } : Stuck };
+        fake.Options.AllowTimedWait = true;
+        using var session = new SupervisorSession(fake.Context(true), fake.Options);
+        session.OnStatus(new(AgentState.Running));
+        try
+        {
+            Assert.Null(session.Observe(fake, fake, new byte[1820], 5905));
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            Assert.Null(session.Observe(fake, fake, new byte[1320], 5926));
+            Assert.Equal(1, fake.Signatures);
+            fake.Brightness = changed ? 255 : 8;
+            for (var i = 5930; i <= 5946; i++)
+                Assert.Null(session.Observe(fake, fake, new byte[410], i));
+            Assert.Equal(2, fake.Signatures);
+            Assert.Equal(1, fake.Calls);
+            fake.Brightness = 15;
+            gate.SetResult();
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var hint = session.Observe(fake, fake, new byte[1530], 5954);
+            Assert.Equal(!changed, hint is not null);
+            Assert.Equal(3, fake.Signatures);
+            Assert.Equal(0, session.WaitRemainingSeconds);
+            if (changed)
+            {
+                await WaitUntil(() => session.Status.Evidence.Contains("5931"));
+                Assert.Empty(session.Status.Hint);
+                Assert.Equal(0, session.Status.Delivered);
+            }
+        }
+        finally { gate.TrySetResult(); }
+    }
+
+    /// <summary>助手在中途转场后主动刷新，旧场景的标记不能阻止对新场景的建议。</summary>
+    [Fact]
+    public async Task FreshFrameResetsIntermediateTransition()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new Replay { Gate = gate, Refresh = true };
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer(new byte[200], [90], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            Assert.True(worker.NeedsSignature(90));
+            worker.Offer(new byte[90], [245]);
+            Assert.False(worker.NeedsSignature(10));
+            gate.SetResult();
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer(new byte[160], [80], 2);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            Assert.NotNull(worker.Offer(new byte[150], [82], 3));
+        }
+        finally
+        {
+            gate.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>确保只在下一张画面匹配的帧附带一次提示，并区分回执与结果。</summary>
     [Theory]
     [InlineData(0, 1, true, true)]
@@ -623,6 +691,8 @@ public sealed class SupervisorTests
         internal CancellationToken LastToken;
         /// <summary>观察、签名和持久化调用统计。</summary>
         internal int Calls, Signatures, Loads, Saves;
+        /// <summary>下一次采样时模拟的画面亮度。</summary>
+        internal int Brightness;
         /// <summary>模拟模型主动申请当前画面。</summary>
         internal bool Refresh;
         /// <summary>回放指定的本轮观察结果。</summary>
@@ -676,6 +746,6 @@ public sealed class SupervisorTests
         /// <inheritdoc />
         public EncodedFrame Encode(IFrameLease frame, FrameSize target) => throw new NotSupportedException();
         /// <inheritdoc />
-        public int[] ComputeSignature(IFrameLease frame) { Signatures++; return [0]; }
+        public int[] ComputeSignature(IFrameLease frame) { Signatures++; return [Brightness]; }
     }
 }
