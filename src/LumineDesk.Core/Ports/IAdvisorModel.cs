@@ -19,7 +19,7 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     string TrackedTask = "", string Prerequisite = "", DecisionRecord[]? NewDecisions = null,
     ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null, double WaitRemainingSeconds = 0,
     GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null,
-    ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null);
+    ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null, string? SessionReference = null);
 
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);

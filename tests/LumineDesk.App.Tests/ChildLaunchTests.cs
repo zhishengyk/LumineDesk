@@ -20,6 +20,21 @@ public sealed class ChildLaunchTests
         Assert.Null(ChildLaunchRequest.Parse(["--start-in-child", "3", "0", "game"], 3, true));
     }
 
+    /// <summary>公开资料只随校验通过的分身请求传递，错误编码不执行，不影响普通启动。</summary>
+    [Fact]
+    public void ReferenceIsScopedToOneVerifiedLaunch()
+    {
+        string[] basic = ["--start-in-child", "3", "27", "game"];
+        const string text = "来自攻略的公开参考";
+        string[] extra = [.. basic, "--advisor-reference-base64", Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text))];
+        Assert.Equal(text, ChildLaunchRequest.Parse(extra, 3, true)!.AdvisorReference);
+        Assert.Null(ChildLaunchRequest.Parse(extra, 4, true));
+        Assert.Null(ChildLaunchRequest.Parse(extra, 3, false));
+        Assert.Null(ChildLaunchRequest.Parse([.. basic, "--advisor-reference-base64", "!"], 3, true));
+        Assert.Null(ChildLaunchRequest.Parse([.. basic, "--advisor-reference-base64", "/w=="], 3, true));
+        Assert.Null(ChildLaunchRequest.Parse(basic, 3, true)!.AdvisorReference);
+    }
+
     /// <summary>相同标题、进程重启、窗口复用、错误尺寸或多个候选都不允许错选。</summary>
     [Fact]
     public void MatchRequiresUniqueUsableProcessWindow()

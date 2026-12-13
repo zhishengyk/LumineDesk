@@ -143,6 +143,30 @@ public sealed class AdvisorApiTests
         }
     }
 
+    /// <summary>参考资料作为观察数据交给助手，不取代原始目标或进入系统指令与工具日志。</summary>
+    [Fact]
+    public async Task SessionReferenceStaysOutOfInstructionsAndToolLog()
+    {
+        const string reference = "public-note-for-run-only";
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var handler = new StubHandler().Json("/v1/chat/completions", """{"choices":[{"message":{"content":"{}"}}]}""");
+            using var http = new AdvisorHttp(handler);
+            var model = new AdvisorModel(http, new(dir.FullName));
+            await model.AssessAsync(_options, new("game", "original", [5], SessionReference: reference), default);
+            var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+            Assert.DoesNotContain(reference, request["messages"]![0]!.ToString());
+            var data = JsonNode.Parse(request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+            Assert.Equal("original", data["goal"]!.ToString());
+            Assert.Equal(reference, data["sessionReference"]!.ToString());
+            var trace = File.ReadAllText(Assert.Single(dir.GetFiles()).FullName);
+            Assert.Contains("\"hasSessionReference\":true", trace);
+            Assert.DoesNotContain(reference, trace);
+        }
+        finally { dir.Delete(true); }
+    }
+
     /// <summary>不能将无工具调用的成功回复当成搜索证据。</summary>
     [Fact]
     public async Task NativeSearchRequiresToolAndCitations()

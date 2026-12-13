@@ -28,6 +28,13 @@ internal sealed class SessionHistory(long? imageBudget = null)
 
     /// <summary>仅本局使用，跨暂停保留。旧工作者取消后不能再覆盖新观察的任务。</summary>
     private string _trackedTask = "";
+    /// <summary>引入当前任务原文的观察帧，复用已有 JPEG，禁止同名复述覆盖它。</summary>
+    private HistoryFrame? _taskFrame;
+    /// <summary>最近一次采集的图片预算，任务来源帧和滚动历史合用。</summary>
+    private long _frameBudget = imageBudget ?? long.MaxValue;
+
+    /// <summary>只在实际保留原图时提供给助手查阅。</summary>
+    internal int? TrackedTaskFrameId { get { lock (_gate) return _taskFrame?.Id; } }
     /// <summary>由模型显式确认的前置条件，暂停期间保留。</summary>
     private string _prerequisite = "";
     /// <summary>已成功观察的决策数量，暂停恢复时延续游标。</summary>
@@ -44,7 +51,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
     internal string Prerequisite { get { lock (_gate) return _prerequisite; } }
 
     /// <summary>读取当前任务，或应用带依据的显式变更。普通建议和临时目标均不影响它。</summary>
-    internal string Track(TaskUpdate? update, CancellationToken token, int? reviewed = null)
+    internal string Track(TaskUpdate? update, CancellationToken token, int? reviewed = null, HistoryFrame? source = null)
     {
         lock (_gate)
         {
@@ -52,7 +59,13 @@ internal sealed class SessionHistory(long? imageBudget = null)
             if (reviewed.HasValue) Volatile.Write(ref _reviewed, reviewed.Value);
             if (update is { Task: not null } && !string.IsNullOrWhiteSpace(update.Reason))
             {
-                _trackedTask = update.Task.Trim();
+                var task = update.Task.Trim();
+                if (_trackedTask != task)
+                {
+                    _trackedTask = task;
+                    _taskFrame = task.Length > 0 && source is { Id: > 0, Jpeg.Length: > 0 } ? source : null;
+                    TrimFrames();
+                }
                 _prerequisite = _trackedTask.Length == 0 ? "" : update.Prerequisite?.Trim() ?? _prerequisite;
             }
             return _trackedTask;
@@ -73,7 +86,25 @@ internal sealed class SessionHistory(long? imageBudget = null)
             _first = Math.Min(_first, index);
             _frames.Enqueue(new(index + 1, at, jpeg));
             _bytes += jpeg.Length;
-            while (_bytes > budget) _bytes -= _frames.Dequeue().Jpeg.Length;
+            _frameBudget = budget;
+            TrimFrames();
+        }
+    }
+
+    /// <summary>同一张图在队列中时只计一次。来源已离开队列后可淘汰中间帧，始终保留最新采集。</summary>
+    private void TrimFrames()
+    {
+        if (_taskFrame?.Jpeg.Length > _frameBudget) _taskFrame = null;
+        while (_frames.TryPeek(out var first))
+        {
+            var retained = _taskFrame is { } source && source.Id < first.Id ? source.Jpeg.Length : 0;
+            if (_bytes + retained <= _frameBudget) break;
+            if (_frames.Count == 1)
+            {
+                _taskFrame = null;
+                break;
+            }
+            _bytes -= _frames.Dequeue().Jpeg.Length;
         }
     }
 
@@ -129,6 +160,8 @@ internal sealed class SessionHistory(long? imageBudget = null)
         lock (_gate)
         {
             var frames = _frames.Where(f => f.Id < currentFrame).ToArray();
+            if (_taskFrame is { } source && source.Id < currentFrame && (frames.Length == 0 || source.Id < frames[0].Id))
+                frames = [source, .. frames];
             var index = new HistoryIndex(Run, Range(_actions, item => item.Id), Range(_decisions, item => item.Id),
                 new(notes.Count, notes.Count == 0 ? null : 1, notes.Count == 0 ? null : notes.Count),
                 Range(frames, item => item.Id), new Dictionary<string, int>(_lastExecutedKeyFrame, StringComparer.Ordinal));
@@ -147,6 +180,32 @@ internal sealed class SessionHistory(long? imageBudget = null)
         /// <inheritdoc />
         public HistoryIndex Index => index;
 
+        /// <summary>仅按需在助手线程整理变更。与原观察共用编号，同名任务跨局分别列出。</summary>
+        private ObservationRecord[] TaskChanges()
+        {
+            var changes = new List<ObservationRecord>();
+            string? run = null;
+            var task = "";
+            var prerequisite = "";
+            for (var i = 0; i < index.Observations.Count; i++)
+            {
+                var note = notes[i];
+                if (note.TaskUpdate is not { Task: not null } update || string.IsNullOrWhiteSpace(update.Reason)) continue;
+                if (note.Run != run)
+                {
+                    run = note.Run;
+                    task = prerequisite = "";
+                }
+                var next = update.Task.Trim();
+                var condition = next.Length == 0 ? "" : update.Prerequisite?.Trim() ?? prerequisite;
+                if (next == task && condition == prerequisite) continue;
+                task = next;
+                prerequisite = condition;
+                changes.Add(new(i + 1, note));
+            }
+            return changes.ToArray();
+        }
+
         /// <inheritdoc />
         public HistoryPage Read(HistoryRead request)
         {
@@ -154,6 +213,12 @@ internal sealed class SessionHistory(long? imageBudget = null)
             var size = request.Count;
             if (size < 1 || request.Before is <= 0)
                 throw new ArgumentException("Invalid range");
+            if (kind == "task_changes")
+            {
+                var changes = TaskChanges();
+                return Page(changes.Length, i => changes[i], e => e.Id,
+                    (rows, next, missing) => new(kind, next, missing, Observations: rows));
+            }
             lock (owner._gate)
             {
                 return kind switch

@@ -252,10 +252,11 @@ internal sealed class SupervisorWorker
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
             history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference, _guideRuns,
             history.FindLast(n => n.Run == History.Run && n.State == "attempt" && n.Outcome == "failed"),
-            history.FindLast(n => n.Run == History.Run && n.TaskUpdate is not null)?.FrameId);
+            History.TrackedTaskFrameId, _context.SessionReference);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
-        var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count);
+        var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
+            result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg));
         _prefetch = result.NextRead;
         _guideReference = result.State == "complete" || result.TaskUpdate is { Task: var task } && string.IsNullOrWhiteSpace(task)
             ? null : result.GuideReference;

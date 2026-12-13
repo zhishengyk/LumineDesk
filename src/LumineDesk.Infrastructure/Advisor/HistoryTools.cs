@@ -11,9 +11,9 @@ internal sealed class HistoryTools(IAdvisorHistory history)
     /// <summary>原生函数协议。精确读取和游标分页使用同一接口。</summary>
     internal static readonly JsonNode Schema = JsonNode.Parse("""
         {"type":"function","function":{"name":"read_history",
-         "description":"Read history, newest first. Choose how much, if any. actions = executed batches, 33ms slices with keys, mouse dx/dy and wheel. decisions = Lumine2 text and action status. frames = earlier images. These share ids within the current run. observations = your persisted notes and attempts, separate ids with run and frameId. Times are Unix seconds. Follow nextBefore to read older pages.",
+         "description":"Read history, newest first. Choose how much. actions = executed batches, 33ms slices with keys, mouse dx/dy and wheel. decisions = Lumine2 text and action status. frames = earlier images. These share ids within the current run. observations = saved notes and attempts with separate ids, run and frameId. task_changes = observations where the tracked task or prerequisite changed, including past runs for this goal. Times are Unix seconds. Follow nextBefore for older pages.",
          "parameters":{"type":"object","properties":{
-           "kind":{"type":"string","enum":["actions","decisions","observations","frames"]},
+           "kind":{"type":"string","enum":["actions","decisions","observations","frames","task_changes"]},
            "count":{"type":"integer","minimum":1,"description":"Number requested. Use before for older pages."},
            "before":{"type":"integer","minimum":1,"description":"Exclusive id bound, omit for newest."},
            "ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"Exact ids instead of before. Count must cover all requested ids."}

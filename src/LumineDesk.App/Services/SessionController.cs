@@ -68,12 +68,13 @@ public sealed class SessionController : IDisposable
     /// <param name="game">游戏配置名。</param>
     /// <param name="instruction">任务指令，为 null 时使用游戏配置中的指令。</param>
     /// <param name="window">游戏窗口。</param>
-    public async Task<SessionOutcome> RunAsync(string game, string? instruction, nint window)
+    /// <param name="advisorReference">仅供本次会话助手按需参考的公开资料。</param>
+    public async Task<SessionOutcome> RunAsync(string game, string? instruction, nint window, string? advisorReference = null)
     {
         LastOutcome = null;
         var snapshot = _settings.Snapshot();
         snapshot.ExecutionDataDirectory = _paths.Resolve(snapshot.ExecutionDataDirectory);
-        _running = _service.StartAsync(new SessionRequest(snapshot, game, instruction, window));
+        _running = _service.StartAsync(new SessionRequest(snapshot, game, instruction, window, advisorReference));
         ActiveWindow = window;
         SessionOutcome outcome;
         try

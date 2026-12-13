@@ -22,6 +22,69 @@ public sealed class SessionHistoryTests
         });
     }
 
+    /// <summary>连续复述和前置变化不移动任务来源。原图只计一份预算，换任务和清空后释放。</summary>
+    [Fact]
+    public void TaskSourceSurvivesRepeatedUpdatesAndRollsOffWithTask()
+    {
+        var history = new SessionHistory(imageBudget: 3);
+        var original = new HistoryFrame(2794, 0, [10]);
+        history.Capture(2793, 0, original.Jpeg);
+        history.Track(new("Visit the desk", "Journal"), default, source: original);
+        history.Capture(2890, 2, [20]);
+        history.Track(new(" Visit the desk ", "Inventory", "Refill"), default, source: new(2891, 2, [20]));
+        Assert.Equal("Refill", history.Prerequisite);
+        history.Capture(2908, 3, [30]);
+        Assert.Equal(3, history.Snapshot([], 2910).Index.Frames.Count);
+        history.Capture(2931, 4, [40]);
+        history.Capture(2953, 5, [50]);
+        Assert.Equal(2794, history.TrackedTaskFrameId);
+        var view = history.Snapshot([], 2955);
+        Assert.Equal([2954, 2932, 2794], view.Read(new("frames", 6)).Frames!.Select(f => f.Id));
+        Assert.Same(original.Jpeg, Assert.Single(view.Read(new("frames", 1, Ids: [2794])).Frames!).Jpeg);
+        history.Track(new("Exit", "Journal"), default, source: new(2954, 5, [50]));
+        Assert.Equal(2954, history.TrackedTaskFrameId);
+        Assert.Equal([2794], history.Snapshot([], 2955).Read(new("frames", 1, Ids: [2794])).Missing);
+        history.Track(new("", "Finished"), default);
+        Assert.Null(history.TrackedTaskFrameId);
+    }
+
+    /// <summary>预算很小时优先保存当前帧，丢弃不可回看的引用，仍保留目标文字。</summary>
+    [Fact]
+    public void LatestFrameTakesPriorityOverTaskImageWhenMemoryIsTight()
+    {
+        var history = new SessionHistory(imageBudget: 2);
+        var original = new HistoryFrame(1, 0, [10, 20]);
+        history.Capture(0, 0, original.Jpeg);
+        history.Track(new("Start", "Journal"), default, source: original);
+        history.Capture(1, 1, [30, 40]);
+        Assert.Null(history.TrackedTaskFrameId);
+        Assert.Equal("Start", history.Track(null, default));
+        Assert.Equal(2, Assert.Single(history.Snapshot([], 3).Read(new("frames", 3)).Frames!).Id);
+    }
+
+    /// <summary>保留任务和前置的变更、清除与跨局重复。原编号可用于定位切换前的完整观察。</summary>
+    [Fact]
+    public void TaskChangesUseObservationIdsAndRespectSnapshot()
+    {
+        var history = new SessionHistory();
+        var notes = new List<ProgressNote>();
+        foreach (var (run, task, prerequisite) in new (string, string, string?)[]
+        {
+            ("first", "Journal", null), ("first", "Journal", null), ("first", "Journal", "Find clue"),
+            ("first", "Journal", null), ("first", "Detour", ""), ("first", "", null),
+            ("first", "Journal", null), ("second", "Journal", null),
+        })
+            notes.Add(new("", "", "", "", "", "unknown", "watching", Run: run,
+                TaskUpdate: new(task, "Visible", prerequisite)));
+        var view = history.Snapshot(notes, 10);
+        notes.Add(new("", "", "", "", "", "", "watching", TaskUpdate: new("Late", "Visible")));
+        var page = view.Read(new("task_changes", 3));
+        Assert.Equal([8, 7, 6], page.Observations!.Select(x => x.Id));
+        Assert.Equal([5, 3, 1], view.Read(new("task_changes", 20, page.NextBefore)).Observations!.Select(x => x.Id));
+        Assert.Equal([2, 4, 9], view.Read(new("task_changes", 4, Ids: [1, 2, 4, 9])).Missing.Order());
+        Assert.Equal(8, view.Read(new("observations", 30)).Observations!.Length);
+    }
+
     /// <summary>可以读取超过十二批动作，翻页与新增动作互不影响。</summary>
     [Fact]
     public void ReadsRequestedHistoryAcrossPages()

@@ -234,7 +234,7 @@ public sealed class SessionService
                 server.ForceThinkingSteps, logPath));
 
             // 3. 绑定游戏环境，修改系统鼠标设置，运行循环。模拟游戏环境不发送输入，也就不需要修改指针设置。
-            using var supervisor = CreateSupervisor(server, request.Game, config.Instruction, stop.Token);
+            using var supervisor = CreateSupervisor(server, request.Game, config.Instruction, stop.Token, request.AdvisorReference);
             if (supervisor is not null)
             {
                 monitor = new CompositeAgentMonitor(monitor, supervisor);
@@ -291,7 +291,8 @@ public sealed class SessionService
     }
 
     /// <summary>只在服务明确声明支持时扩展推理请求。其余服务继续使用原始动作协议。</summary>
-    private SupervisorSession? CreateSupervisor(ServerConfig server, string game, string goal, CancellationToken token)
+    private SupervisorSession? CreateSupervisor(ServerConfig server, string game, string goal, CancellationToken token,
+        string? reference)
     {
         if (_advisor is null || _search is null || _memory is null)
         {
@@ -301,7 +302,8 @@ public sealed class SessionService
         var reasoning = server.Mode == ModelMode.Reasoning;
         var replan = reasoning && server.Values["advisor_replan_v1"]?.GetValue<bool>() == true;
         var append = replan || reasoning && server.Values["advisor_text_v1"]?.GetValue<bool>() == true;
-        var context = new SupervisorContext(_advisor, _search, _memory, _clock, game, goal, append, replan, token);
+        var context = new SupervisorContext(_advisor, _search, _memory, _clock, game, goal, append, replan, token,
+            SessionReference: reference);
         lock (_lock)
         {
             return _supervisor = new SupervisorSession(context, _supervisorSettings!);

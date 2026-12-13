@@ -244,7 +244,7 @@ public sealed partial class LauncherViewModel : ObservableObject, IRecipient<Deb
         SessionOutcome outcome;
         try
         {
-            outcome = await _session.RunAsync(game, instruction, handle);
+            outcome = await _session.RunAsync(game, instruction, handle, target?.AdvisorReference);
         }
         catch (Exception exception)
         {

@@ -15,7 +15,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>本轮开始时的游标，多次刷新后仍呈现一闪而过的提示。</summary>
     private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
     /// <summary>在当前画面旁提示核对记忆。</summary>
-    internal const string Review = "区分常驻界面和任务提示，用任务原文纠正旧记忆。可用 trackedTaskFrameId 查原图。";
+    internal const string Review = "区分对白、常驻界面和任务提示。目标偏离时可查 task_changes 和 trackedTaskFrameId 原图。";
 
     /// <summary>按实际交接帧过滤同局输入。包含携带建议的请求，不把此前的按键当作执行结果。</summary>
     internal Dictionary<string, int>? KeysSinceDelivery(IAdvisorHistory? history)
@@ -140,7 +140,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
             "properties":{"task":{"type":"string","description":"Verbatim task tracker or journal text. Put inferences in plan. Empty to clear on completion."},
             "prerequisite":{"type":"string","description":"Separate blocking requirement and its current step. Empty when resolved."},
-            "reason":{"type":"string","description":"Evidence for the change."}},
+            "reason":{"type":"string","description":"Visible evidence linking the change to the user's goal."}},
             "required":["task","reason"],"additionalProperties":false},
           "sourceIds":{"type":"array","items":{"type":"integer","minimum":1},"description":"Only sources used in this recommendation."},
           "sourceEvidence":{"type":"array","description":"Brief exact supporting text from each used source.",
@@ -193,6 +193,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
+            hasSessionReference = !string.IsNullOrEmpty(input.SessionReference),
             input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
