@@ -60,6 +60,67 @@ public sealed class CommunitySearchTests
         return handler.Json(Forum, JsonSerializer.Serialize(body));
     }
 
+    /// <summary>模拟上游首张图片阻塞。后续图片应照常发送，只有成功取得的图会记入已读。</summary>
+    [Fact]
+    public async Task SlowSiteImageDoesNotBlockTheRestOfTheBatch()
+    {
+        var reads = 0;
+        var figures = new Dictionary<int, GuideFigure>
+        {
+            [1] = new("first", async token =>
+            {
+                reads++;
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                throw new InvalidOperationException();
+            }),
+            [2] = new("second", _ => Task.FromResult(new GuideImage("image/png", [1, 2, 3]))),
+        };
+        var section = new SitePassage("Guide", "Hall", true, figures);
+        using var http = new AdvisorHttp(new StubHandler());
+        var input = new AdvisorInput("demo", "goal", [1], Search: new GuideSearch(http), TrackedTask: "Hall",
+            LastStepSearch: new("Guide", "Hall", 1, 1, false, Passages: [section]));
+        var tools = new AdvisorTools(_settings, input);
+        var messages = new List<object>();
+        var calls = Tool("site_read", new { sectionId = 1, imageId = 1, timeoutSeconds = 0.03 });
+        var second = Tool("site_read", new { sectionId = 1, imageId = 2, timeoutSeconds = 0 });
+        second[0]!["id"] = "second";
+        calls.Add(second[0]!.DeepClone());
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await tools.RespondAsync(calls, messages, stop.Token);
+        var text = JsonSerializer.Serialize(messages);
+        Assert.Contains("timed out", text);
+        Assert.Contains("data:image/png;base64,AQID", text);
+        Assert.Equal(1, reads);
+        var counts = tools.Finish(new()).Lookup!.Passages![0].ImageReads!;
+        Assert.Equal(1, Assert.Single(counts).Value);
+        Assert.False(counts.ContainsKey(1));
+        Assert.True(counts.ContainsKey(2));
+    }
+
+    /// <summary>上层取消先于工具时限时，必须立刻终止整批，不能将用户停止误报为网络超时。</summary>
+    [Fact]
+    public async Task StoppingDuringSiteReadStillCancelsTheTurn()
+    {
+        using var stop = new CancellationTokenSource();
+        var figures = new Dictionary<int, GuideFigure>
+        {
+            [1] = new("first", token =>
+            {
+                stop.Cancel();
+                token.ThrowIfCancellationRequested();
+                throw new InvalidOperationException();
+            }),
+        };
+        using var http = new AdvisorHttp(new StubHandler());
+        var input = new AdvisorInput("demo", "goal", [1], Search: new GuideSearch(http), TrackedTask: "Hall",
+            LastStepSearch: new("Guide", "Hall", 1, 1, false, Passages: [new("Guide", "Hall", true, figures)]));
+        var tools = new AdvisorTools(_settings, input);
+        var messages = new List<object>();
+        var call = Tool("site_read", new { sectionId = 1, imageId = 1 });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tools.RespondAsync(call, messages, stop.Token));
+        Assert.DoesNotContain("timed out", JsonSerializer.Serialize(messages));
+    }
+
     /// <summary>首条推荐来自折叠段，原文按需读图，日志及下一次观察均不保存正文或读页凭据。</summary>
     [Fact]
     public async Task LiveSourcesAndFiguresAreOnlyAvailableDuringThisTurn()

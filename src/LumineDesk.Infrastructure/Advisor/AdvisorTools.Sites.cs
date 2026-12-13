@@ -114,7 +114,8 @@ internal sealed partial class AdvisorTools
         "parameters":{"type":"object","properties":{
           "sourceId":{"type":"integer","minimum":1},"sectionId":{"type":"integer","minimum":1},"find":{"type":"string"},
           "offset":{"type":"integer","minimum":0},"maxCharacters":{"type":"integer","minimum":1},
-          "imageId":{"type":"integer","minimum":1}
+          "imageId":{"type":"integer","minimum":1},
+          "timeoutSeconds":{"type":"number","minimum":0,"description":"Optional time budget for this read. Default 8 seconds. Use 0 for the normal HTTP timeout."}
         },"additionalProperties":false}}}
         """)!;
 
@@ -183,8 +184,31 @@ internal sealed partial class AdvisorTools
             results }, Json);
     }
 
-    /// <summary>先检查来源再取得正文或图片，未找到匹配词与请求失败分别回报。</summary>
+    /// <summary>只取消超时的单次读页或读图，允许同批其他资料继续返回。整局取消仍向上传播。</summary>
     private async Task<string> ReadSiteAsync(JsonObject args, List<object> images, CancellationToken token)
+    {
+        var seconds = args["timeoutSeconds"]?.GetValue<double>() ?? 8;
+        if (!double.IsFinite(seconds) || seconds < 0) throw new ArgumentException("Invalid site read timeout.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // 比平台计时器范围更长的时限由底层 HTTP 客户端先行处理。
+        if (seconds > 0 && seconds * 1000 <= uint.MaxValue - 1)
+            deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            return await ReadSiteContentAsync(args, images, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            var elapsedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            Log("tool_error", new { tool = "site_read", error = "timeout", elapsedMs, timeoutSeconds = seconds,
+                image = args["imageId"] is not null });
+            return "This site read timed out. No content attached. You may continue or retry with a different timeoutSeconds.";
+        }
+    }
+
+    /// <summary>先检查来源再取得正文或图片，未找到匹配词与请求失败分别回报。</summary>
+    private async Task<string> ReadSiteContentAsync(JsonObject args, List<object> images, CancellationToken token)
     {
         if (args["sectionId"] is { } section)
         {
