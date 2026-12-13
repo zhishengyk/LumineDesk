@@ -210,6 +210,35 @@ public sealed class CommunitySearchTests
         Assert.Equal(2, reads);
     }
 
+    /// <summary>图前文字可能跨样式，连图共享同一行，读图才附上对应的原文。</summary>
+    [Fact]
+    public async Task IllustrationLabelUsesTheFullRichTextLine()
+    {
+        var blocks = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "1、调整时针\n将指针" }, new { insert = "移到", attributes = new { bold = true } },
+            new { insert = "正午" }, new { insert = "。\r\n" }, new { insert = new { image = "a" } },
+            new { insert = "\n" }, new { insert = new { image = "b" } },
+            new { insert = "2、离开\n" }, new { insert = new { image = "c" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "70", subject = "探索", structured_content = blocks } });
+        var article = ForumArticle.Parse(hit, "调整时针", (_, caption) =>
+            new GuideFigure(caption, _ => Task.FromResult(new GuideImage("image/png", [1]))))!;
+        var page = await article.Read(default);
+        Assert.Equal(["将指针移到正午。", "将指针移到正午。", "2、离开"], page.Figures.Select(f => f.Caption));
+        var section = new SitePassage("探索", article.Source.Snippet, true, article.SectionFigures);
+        using var http = new AdvisorHttp(new StubHandler());
+        var tools = new AdvisorTools(_settings, new("demo", "goal", [1], Search: new GuideSearch(http),
+            TrackedTask: "调整时针", LastStepSearch: new("探索", "调整时针", 1, 1, false, Passages: [section])));
+        var messages = new List<object>();
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 2 }), messages, default);
+        var label = JsonSerializer.SerializeToNode(messages.Last())!["content"]![0]!["text"]!.GetValue<string>();
+        Assert.Contains("将指针移到正午。", label);
+        Assert.DoesNotContain("离开", label);
+        Assert.Contains("imageId 2", label);
+    }
+
     /// <summary>首个图组后可能是后续任务。允许模型展开后文，但不自动把后面的图当成本步提示。</summary>
     [Fact]
     public async Task IllustrationsStayWithTheirParagraphAndFollowingTextIsAvailableOnRequest()

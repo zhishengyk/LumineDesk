@@ -54,6 +54,9 @@ internal sealed class SupervisorWorker
     /// <summary>模型为当前步骤留下的现场记录。仅在观察线程读写，不作为建议或持久化历史。</summary>
     private string? _stepMemory;
 
+    /// <summary>助手已核对为失败的最近一次交接。切换步骤或前置后只可通过历史回看。</summary>
+    private ProgressNote? _lastFailedAttempt;
+
     /// <summary>当前步骤开始前的回执总数。等待及未交接的建议不计入。</summary>
     private int _deliveredBeforeStep;
 
@@ -270,7 +273,7 @@ internal sealed class SupervisorWorker
             History.Unread(snapshot),
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
             history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference, _guideRuns,
-            history.FindLast(n => n.Run == History.Run && n.State == "attempt" && n.Outcome == "failed"),
+            _lastFailedAttempt,
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch);
@@ -280,7 +283,8 @@ internal sealed class SupervisorWorker
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence);
         _prefetch = result.NextRead;
         // 在交接本轮新建议之前划分步骤。重复报出原文不会抹掉已核实的信息。
-        if (trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite)
+        var stepChanged = trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite;
+        if (stepChanged)
         {
             _stepMemory = null;
             _deliveredBeforeStep = Volatile.Read(ref _delivered);
@@ -315,6 +319,8 @@ internal sealed class SupervisorWorker
             SearchCount: _status.SearchCount + result.SearchCount, Goal: _context.Goal, TrackedTask: trackedTask);
         token.ThrowIfCancellationRequested();
         var updated = Remember(history, result, phase, frame.At, frame.Id, History.Run);
+        if (stepChanged || result.State == "complete") _lastFailedAttempt = null;
+        else if (updated >= 0 && history[updated].Outcome == "failed") _lastFailedAttempt = history[updated];
         _recall.Add(history.Count - 1, frame.Signature);
         if (updated >= 0) Persist(updated + 1, history[updated], token);
         Persist(history.Count, history[^1], token);

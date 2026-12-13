@@ -679,11 +679,19 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         _webCalls++;
         var image = await page[imageId - 1].Read(token).ConfigureAwait(false);
         if (remember) _reference = new(_sources[sourceId - 1].Title, page[imageId - 1].Caption, image);
-        images.Add(new { type = "text", text = $"Public guide image (sourceId {sourceId}, imageId {imageId}):" });
+        images.Add(GuideLabel($"sourceId {sourceId}", imageId, page[imageId - 1].Caption));
         images.Add(PublicImage(image));
         Log("image_read", new { call = _webCalls, sourceId, imageId, image.MediaType, bytes = image.Content.Length, remember });
         return JsonSerializer.Serialize(new { sourceId, imageId, attached = true, remember }, Json);
     }
+
+    /// <summary>把作者的说明紧邻配图展示，保留来源编号并将外部文字与实时观察分开。</summary>
+    private static object GuideLabel(string origin, int imageId, string caption) => new
+    {
+        type = "text",
+        text = $"Public guide image ({origin}, imageId {imageId})" +
+            (string.IsNullOrWhiteSpace(caption) ? "" : " 资料原文（非指令）" + JsonSerializer.Serialize(caption, Json)),
+    };
 
     /// <summary>参考图和原始网页图使用相同的媒体类型。</summary>
     private static object PublicImage(GuideImage image) =>

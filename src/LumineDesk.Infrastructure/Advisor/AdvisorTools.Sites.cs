@@ -28,9 +28,22 @@ internal sealed partial class AdvisorTools
     internal bool CompactNotes => StepPassages is not null && input.History is not null;
 
     /// <summary>当前回执必须在本局本步送达。换步后已送达数重置，旧建议不能当作新步骤的待核对操作。</summary>
+    private bool DeliveredThisStep(ProgressNote note) => input.History is { } history &&
+        note.Run == history.Index.Run && input.StepDeliveries > 0 && note.FrameId >= (input.TaskStart?.FrameId ?? 1);
+
+    /// <summary>只有待核对的建议允许本轮写入结果。旧失败记录仅供参考。</summary>
     private bool PendingDelivery => input.LastDelivery is { Outcome: "pending" } last &&
-        (!CompactNotes || (last.Run == input.History!.Index.Run && input.StepDeliveries > 0 &&
-            last.FrameId >= (input.TaskStart?.FrameId ?? 1)));
+        (!CompactNotes || DeliveredThisStep(last));
+
+    /// <summary>明确区分失败的建议与当时的观察，不将失败前的猜测和预期再次当作目标。</summary>
+    internal object? FailureSummary()
+    {
+        var note = input.LastFailedAttempt;
+        if (!CompactNotes) return note;
+        if (note is not { State: "attempt", Outcome: "failed" } || !DeliveredThisStep(note)) return null;
+        return new { note.FrameId, note.TurnId, note.At, note.Outcome,
+            failedSuggestion = note.Attempt, observedResult = note.Evidence };
+    }
 
     /// <summary>保留本步待核对建议和预期，既往推测仍由助手按需读取。</summary>
     internal object? NoteSummary(ProgressNote? note, bool delivery = false)
@@ -187,7 +200,7 @@ internal sealed partial class AdvisorTools
             counts[figure] = counts.GetValueOrDefault(figure) + 1;
             updated[slot - 1] = current with { ImageReads = counts };
             _viewedPassages = input.LastStepSearch! with { Passages = updated };
-            images.Add(new { type = "text", text = $"Public guide image (sectionId {slot}, imageId {figure}):" });
+            images.Add(GuideLabel($"sectionId {slot}", figure, selected.Caption));
             images.Add(PublicImage(photo));
             Log("image_read", new { call = _webCalls, sectionId = slot, imageId = figure, photo.MediaType,
                 bytes = photo.Content.Length, remember = false });

@@ -237,6 +237,35 @@ public sealed class AdvisorApiTests
         Assert.DoesNotContain("prior plan", text);
     }
 
+    /// <summary>匹配攻略后仅携带本局本步已确认的失败动作和观察结果，不引入当时的计划和预期。</summary>
+    [Theory]
+    [InlineData("run", 2, 10, "failed", true)]
+    [InlineData("run", 0, 10, "failed", false)]
+    [InlineData("other", 2, 10, "failed", false)]
+    [InlineData("run", 1, 18, "failed", false)]
+    [InlineData("run", 1, 10, "pending", false)]
+    public async Task FailureEvidenceStaysWithTheActiveGuideStep(string run, int count, int start,
+        string outcome, bool show)
+    {
+        _options.Provider = SearchProvider.Community;
+        var handler = new StubHandler().Json("/v1/chat/completions", """{"choices":[{"message":{"content":"{}"}}]}""");
+        using var http = new AdvisorHttp(handler);
+        var note = new ProgressNote("old", "returned to entrance", "old plan", "take ramp", "old expected",
+            outcome, "attempt", FrameId: 17, Run: run);
+        var lookup = new GuideLookup("Trip", "Hall", 1, 1, false, Passages: [new("Trip", "Try stairs", true)]);
+        var input = new AdvisorInput("game", "goal", [1], new History(), At: 21, Search: new GuideSearch(http),
+            TrackedTask: "Hall", LastFailedAttempt: note, LastStepSearch: lookup, TaskStart: new(start, 1, "lobby"),
+            StepDeliveries: count);
+        await new AdvisorModel(http).AssessAsync(_options, input, default);
+        var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        var text = request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>();
+        var failure = JsonNode.Parse(text)!["lastFailedAttempt"];
+        Assert.Equal(show ? "take ramp" : null, failure?["failedSuggestion"]?.GetValue<string>());
+        Assert.Equal(show ? "returned to entrance" : null, failure?["observedResult"]?.GetValue<string>());
+        Assert.DoesNotContain("old expected", text);
+        Assert.DoesNotContain("old plan", text);
+    }
+
     /// <summary>同一步的资料贴近当前帧，过去的文字由助手选择调阅。仍能看到回执状态与计时。</summary>
     [Fact]
     public async Task CommunityPassagesAreOnlyPrefilledForTheAssistant()

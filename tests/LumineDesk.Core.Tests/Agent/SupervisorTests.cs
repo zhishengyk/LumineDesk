@@ -204,11 +204,18 @@ public sealed class SupervisorTests
             Assert.Equal(2, input.LastDelivery.At);
             Assert.Equal(1137, input.TrackedTaskFrameId);
             Assert.Null(input.LastFailedAttempt);
+            fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0,
+                TaskUpdate = new("Exit the hall", "Journal", "Find the key") };
             await WaitUntil(() => worker.NeedsFrame);
             worker.Offer([4], [5], 1180);
             await WaitUntil(() => Volatile.Read(ref fake.Calls) == 3);
             Assert.Equal("first", fake.LastInput!.LastFailedAttempt!.TurnId);
             Assert.Equal("Same locked door", fake.LastInput.LastFailedAttempt.Evidence);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([5], [5], 1190);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 4);
+            Assert.Equal("Find the key", fake.LastInput!.Prerequisite);
+            Assert.Null(fake.LastInput.LastFailedAttempt);
         }
         finally
         {

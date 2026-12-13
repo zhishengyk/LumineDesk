@@ -24,6 +24,7 @@ internal static class ForumArticle
         var figures = new List<GuideFigure>();
         var positions = new List<int>();
         var caption = "";
+        var captionStart = 0;
         var structured = Field(post, "structured_content");
         if (structured.Length > 0) Append(structured, true);
         var rendered = parts.ToString();
@@ -82,14 +83,16 @@ internal static class ForumArticle
                 if (op.ValueKind != JsonValueKind.Object || !op.TryGetProperty("insert", out var insert)) continue;
                 if (insert.ValueKind == JsonValueKind.String)
                 {
-                    var s = insert.GetString() ?? "";
-                    parts.Append(s);
-                    caption = s.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? caption;
+                    parts.Append(insert.GetString());
                     continue;
                 }
                 if (insert.ValueKind != JsonValueKind.Object) continue;
                 if (Field(insert, "image") is { Length: > 0 } picture)
                 {
+                    // 样式、链接和标点常拆成多个操作。按已拼好的正文取图前整行，连续配图共用该行。
+                    var block = parts.ToString(captionStart, parts.Length - captionStart).AsSpan().TrimEnd();
+                    if (!block.IsEmpty) caption = block[(block.LastIndexOf('\n') + 1)..].Trim().ToString();
+                    captionStart = parts.Length;
                     if (figure(urls.GetValueOrDefault(picture, picture), caption) is { } image)
                     {
                         figures.Add(image);
@@ -98,6 +101,7 @@ internal static class ForumArticle
                         parts.Append('\n');
                         positions.Add(parts.Length);
                         parts.Append("[图 ").Append(figures.Count).Append("]\n");
+                        captionStart = parts.Length;
                     }
                     continue;
                 }
