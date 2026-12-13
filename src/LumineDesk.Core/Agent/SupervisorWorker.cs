@@ -11,7 +11,11 @@ internal sealed class SupervisorWorker
     private sealed record Sample(byte[] Jpeg, int[] Signature, double Time, int Id, double At);
 
     /// <summary>只允许消费一次，记录画面前提和后续验证目标。</summary>
-    private sealed record Ticket(AdvisorHint Hint, Sample Frame, string Objective, string Expected);
+    private sealed record Ticket(AdvisorHint Hint, Sample Frame, string Objective, string Expected)
+    {
+        /// <summary>由领取线程告知画面校验结果，空值表示通过。模型服务回执另行确认。</summary>
+        internal TaskCompletionSource<string?> SceneCheck { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     /// <summary>会话依赖。</summary>
     private readonly SupervisorContext _context;
@@ -98,9 +102,10 @@ internal sealed class SupervisorWorker
             _frames.Writer.TryWrite(sample);
         }
         var ticket = Interlocked.Exchange(ref _pending, null);
-        if (ticket is null ||
-            signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
+        if (ticket is null) return null;
+        if (signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
         {
+            ticket.SceneCheck.TrySetResult("画面签名不可用，建议未送达。");
             return null;
         }
 
@@ -112,10 +117,12 @@ internal sealed class SupervisorWorker
 
         if (delta > signature.Length * 255 * ActionContinuity.SceneChangeMotion || _stop.IsCancellationRequested)
         {
+            ticket.SceneCheck.TrySetResult("交接前画面已改变，建议未送达。");
             return null;
         }
 
         Interlocked.Exchange(ref _inflight, ticket);
+        ticket.SceneCheck.TrySetResult(null);
         return ticket.Hint;
     }
 
@@ -210,10 +217,12 @@ internal sealed class SupervisorWorker
         _prefetch = result.NextRead;
         var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";
         Interlocked.Exchange(ref _pending, null);
+        Ticket? ticket = null;
         if (_context.CanAppend && !string.IsNullOrWhiteSpace(result.Hint))
         {
             var hint = new AdvisorHint(result.Hint, _context.CanReplan && result.Replan, result.TurnId);
-            Interlocked.Exchange(ref _pending, new Ticket(hint, frame, result.Objective, result.Expected));
+            ticket = new Ticket(hint, frame, result.Objective, result.Expected);
+            Interlocked.Exchange(ref _pending, ticket);
         }
 
         _status = new(phase, !_context.CanAppend, result.Objective, result.Evidence, result.Plan,
@@ -224,6 +233,16 @@ internal sealed class SupervisorWorker
         var updated = Remember(history, result, phase, frame.At, frame.Id, History.Run);
         if (updated >= 0) Persist(updated + 1, history[updated], token);
         Persist(history.Count, history[^1], token);
+        // 旧建议已经丢弃时，直接请助手核对新画面，避免把未送达的方案当作正在执行。
+        if (ticket is not null && await ticket.SceneCheck.Task.WaitAsync(token).ConfigureAwait(false) is { } reason)
+        {
+            token.ThrowIfCancellationRequested();
+            history.Add(new(result.Objective, reason, result.Hint, "", "", "unknown", "undelivered",
+                _context.Clock.UnixNow, frame.Id, History.Run, TurnId: result.TurnId));
+            Persist(history.Count, history[^1], token);
+            _status = _status with { Hint = "", Evidence = reason };
+            return 0;
+        }
         return result.NextObservationSeconds;
     }
 

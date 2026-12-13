@@ -75,6 +75,38 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>建议因签名失效被丢弃后，不等待原定的效果观察间隔，不重发也不算作已尝试。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DiscardedHintRequestsFreshObservationWithoutWaiting(bool changed)
+    {
+        var fake = new Replay { Answer = Stuck with { NextObservationSeconds = 100, TurnId = "old" } };
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            Assert.Null(worker.Offer([2], changed ? [255] : [], 2));
+            await WaitUntil(() => worker.NeedsFrame);
+            Assert.Equal(0, worker.Status.Delivered);
+            Assert.Empty(worker.Status.Hint);
+            fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 100 };
+            Assert.Null(worker.Offer([3], [255], 3));
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 2);
+            Assert.Equal(3, fake.LastInput!.FrameId);
+            Assert.Null(fake.LastInput.LastDelivery);
+            Assert.Equal("undelivered", fake.LastInput.PreviousObservation!.State);
+            Assert.Equal("old", fake.LastInput.PreviousObservation.TurnId);
+            Assert.Contains(changed ? "已改变" : "不可用", fake.LastInput.PreviousObservation.Evidence);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>未启用不读记忆、不计算签名。阻塞中的模型不会阻止新帧，接管或关闭后迟到结果无效。</summary>
     [Theory]
     [InlineData(AgentState.UserTakeover)]
