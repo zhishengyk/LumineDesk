@@ -16,10 +16,15 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
     /// <summary>区分游戏中实际提示与角色下一步打算。</summary>
     internal const string Review = """
+        先把任务详情中可见的名称、当前步骤和章节与 trackedTask 逐项核对。若不一致，立即用 taskUpdate 纠正旧记录，
+        即使步骤相同也要改，不能把旧章节和新任务拼在一起。只抄能确认的字段，不确定章节就省略章节。
+        只写在 objective 或 evidence 不能更新记忆。不要把攻略标题、正在尝试的路线或临时恢复动作写成任务名。
         核对 newDecisions 中转述的游戏提示，区分提示原文和角色接下来打算做什么。
         若提示需先完成另一项，哪怕名称与记忆里的任务相同，也先让 Lumine2 打开任务日志查看限制和前置。
         名称相同可能是旧记忆归属错误。只有任务详情能排除限制，不能凭追踪标记、旧结论或相邻步骤攻略否定它。
         不要把前置当成当前步骤或继续按原路线赶路。用 taskUpdate 分别记录主任务和前置。
+        距离反复增大、原地打滑、地图点击没有反馈时，用历史核对哪种尝试已失败。
+        区分高度差与水平距离，寻找能到达同一层的路线。已排除限制且任务没变时无需反复打开任务日志。
         给 Lumine2 的消息只写当前最需要做的动作和可见的验收标志，使用目标语言。正常推进时可只观察。
         """;
 
