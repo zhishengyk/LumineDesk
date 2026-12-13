@@ -33,7 +33,8 @@ public sealed class AdvisorApiTests
     private sealed class History : IAdvisorHistory
     {
         /// <inheritdoc />
-        public HistoryIndex Index { get; } = new("run", new(80, 1, 80), new(1, 21, 21), new(0, null, null), new(1, 21, 21));
+        public HistoryIndex Index { get; } = new("run", new(80, 1, 80), new(1, 21, 21), new(0, null, null), new(1, 21, 21),
+            new Dictionary<string, int> { ["previous"] = 42, ["onDelivery"] = 45, ["later"] = 73 });
         /// <summary>实际收到的模型指令。</summary>
         internal List<HistoryRead> Calls { get; } = [];
         /// <inheritdoc />
@@ -118,6 +119,28 @@ public sealed class AdvisorApiTests
         var request = handler.Requests.Last();
         Assert.Equal("Bearer test-only", request.Headers["Authorization"]);
         Assert.Contains("data:image/jpeg;base64,AQID", Encoding.UTF8.GetString(request.Body));
+    }
+
+    /// <summary>同局真实输入与上次交接对齐，不能把之前或其他局的动作当作执行证据。</summary>
+    [Theory]
+    [InlineData("run")]
+    [InlineData("other")]
+    public async Task KeysSinceDeliveryUseTheActualFrameAndRun(string run)
+    {
+        var handler = new StubHandler().Json("/v1/chat/completions", """{"choices":[{"message":{"content":"{}"}}]}""");
+        using var http = new AdvisorHttp(handler);
+        var attempt = new ProgressNote("Leave", "", "", "Open door", "Outside", "pending", "attempt", FrameId: 45, Run: run);
+        await new AdvisorModel(http).AssessAsync(_options, new("game", "goal", [1], new History(), LastDelivery: attempt), default);
+        var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        var data = JsonNode.Parse(request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+        var keys = data["keysSinceDelivery"];
+        if (run != "run") Assert.Null(keys);
+        else
+        {
+            Assert.Null(keys!["previous"]);
+            Assert.Equal(45, keys["onDelivery"]!.GetValue<int>());
+            Assert.Equal(73, keys["later"]!.GetValue<int>());
+        }
     }
 
     /// <summary>不能将无工具调用的成功回复当成搜索证据。</summary>

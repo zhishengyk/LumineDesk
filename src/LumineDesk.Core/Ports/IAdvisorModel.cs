@@ -18,7 +18,8 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     Func<CancellationToken, Task<AdvisorView>>? Refresh = null, bool CanAppend = true, bool CanReplan = true,
     string TrackedTask = "", string Prerequisite = "", DecisionRecord[]? NewDecisions = null,
     ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null, double WaitRemainingSeconds = 0,
-    GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null);
+    GuideReference? GuideReference = null, IReadOnlyCollection<Guid>? GuideRuns = null,
+    ProgressNote? LastFailedAttempt = null, int? TrackedTaskFrameId = null);
 
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);
@@ -31,12 +32,12 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     string Hint, string Expected, string Outcome, HistoryRead[]? NextRead = null, int ReadCount = 0,
     bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null,
     TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null,
-    GuideReference? GuideReference = null);
+    GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
     string Expected, string Outcome, string State, double At = 0, int? FrameId = null, string? Run = null,
-    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null);
+    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, string? GoalChange = null);
 
 /// <summary>仅保留实际匹配的原文。匹配不代表来源与任务相关，缺少引文时匹配状态为空。</summary>
 public sealed record GuideCitation(string Title, string Url, string? Quote, bool? QuoteFound);

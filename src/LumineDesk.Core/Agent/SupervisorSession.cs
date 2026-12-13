@@ -116,8 +116,8 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
     /// <summary>仅当前工作者可以临时让实时模型保持无输入。</summary>
     internal double WaitRemainingSeconds => _worker?.WaitRemainingSeconds ?? 0;
 
-    /// <summary>只有相应模型请求成功返回才记为已送达。</summary>
-    internal void Acknowledge(AdvisorHint hint) => _worker?.Acknowledge(hint);
+    /// <summary>成功响应才记为送达，请求失败也唤醒观察者重新核对。</summary>
+    internal void Acknowledge(AdvisorHint hint, bool accepted) => _worker?.Acknowledge(hint, accepted);
 
     /// <inheritdoc />
     public void OnActionStarted(int observationIndex, IReadOnlyList<ActionSlice> action) =>

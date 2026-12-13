@@ -108,6 +108,103 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>以请求帧登记尝试，零间隔复查也须等回执。后续助手能区分最近失败和原任务出处。</summary>
+    [Fact]
+    public async Task AttemptStartsAtDeliveryAndNextObservationSeesTheFailure()
+    {
+        var fake = new Replay { Answer = Stuck with { NextObservationSeconds = 0,
+            TaskUpdate = new("Exit the hall", "Journal"), TurnId = "first" } };
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [4], 1137);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            fake.Now = 2;
+            var hint = worker.Offer([2], [4], 1145)!;
+            Assert.NotNull(hint);
+            Assert.False(worker.NeedsFrame);
+            fake.Answer = Stuck with { Hint = "", Outcome = "failed" };
+            worker.Acknowledge(hint);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [5], 1172);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) >= 4);
+            var input = fake.LastInput!;
+            Assert.Equal(1145, input.LastDelivery!.FrameId);
+            Assert.Equal(2, input.LastDelivery.At);
+            Assert.Equal(1137, input.TrackedTaskFrameId);
+            Assert.Null(input.LastFailedAttempt);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([4], [5], 1180);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 3);
+            Assert.Equal("first", fake.LastInput!.LastFailedAttempt!.TurnId);
+            Assert.Equal("Same locked door", fake.LastInput.LastFailedAttempt.Evidence);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>服务报错后释放助手，不错误地登记一次尝试或暂停游戏。</summary>
+    [Fact]
+    public async Task FailedRequestReleasesObserverAndNeverHoldsInput()
+    {
+        var fake = new Replay { Answer = Stuck with { NextObservationSeconds = 0, ReviewHoldSeconds = 30 } };
+        fake.Options.AllowTimedWait = true;
+        using var session = new SupervisorSession(fake.Context(true), fake.Options);
+        using var stop = new StopSignal();
+        var server = new FakeModelServer().Reply(new InvalidOperationException("offline"));
+        var encoder = new FakeEncoder();
+        var step = new InferenceStep(server, encoder, fake, FrameSize.Parse("1280x720"), stop, session);
+        session.OnStatus(new(AgentState.Running));
+        session.Observe(fake, encoder, [1], 0);
+        await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+        await step.RunAsync(fake, "goal", "system", 1);
+        await WaitUntil(() => Volatile.Read(ref fake.Saves) == 2);
+        Assert.Equal(0, session.Status.Delivered);
+        Assert.Equal(0, session.WaitRemainingSeconds);
+        fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 10 };
+        await WaitUntil(() =>
+        {
+            session.Observe(fake, encoder, [2], 2);
+            return Volatile.Read(ref fake.Calls) == 2;
+        });
+        Assert.Null(fake.LastInput!.LastDelivery);
+        Assert.Equal("undelivered", fake.LastInput.PreviousObservation!.State);
+    }
+
+    /// <summary>仅在已授权的成功交接后启动短暂复查。按回执时刻计时，过期后继续运行。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReviewIsTimedFromAcceptance(bool enabled)
+    {
+        var fake = new Replay { Answer = Stuck with { NextObservationSeconds = 3, ReviewHoldSeconds = 7 } };
+        fake.Options.AllowTimedWait = enabled;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var hint = worker.Offer([2], [0], 2)!;
+            fake.Now = 4;
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            worker.Acknowledge(hint);
+            fake.Now = 6;
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            fake.Now = 7;
+            Assert.Equal(enabled ? 7 : 0, worker.WaitRemainingSeconds);
+            fake.Now = 14;
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>等待中仍采集并释放模型按键。到期、接管与撤权都能恢复请求，不会把计时当作纠偏回执。</summary>
     [Theory]
     [InlineData("expired")]

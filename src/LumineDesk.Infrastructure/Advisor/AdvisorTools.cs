@@ -15,7 +15,16 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>本轮开始时的游标，多次刷新后仍呈现一闪而过的提示。</summary>
     private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
     /// <summary>在当前画面旁提示核对记忆。</summary>
-    internal const string Review = "任务详情与旧记忆冲突时，用 taskUpdate 按画面纠正，即使当前步骤相同。";
+    internal const string Review = "区分常驻界面和任务提示，用任务原文纠正旧记忆。可用 trackedTaskFrameId 查原图。";
+
+    /// <summary>按实际交接帧过滤同局输入。包含携带建议的请求，不把此前的按键当作执行结果。</summary>
+    internal Dictionary<string, int>? KeysSinceDelivery(IAdvisorHistory? history)
+    {
+        if (input.LastDelivery is not { FrameId: > 0 } delivery || history is null ||
+            delivery.Run != history.Index.Run) return null;
+        return history.Index.LastExecutedKeyFrame?.Where(pair => pair.Value >= delivery.FrameId)
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+    }
 
     /// <summary>仅记录允许落盘的工具参数、来源与状态。</summary>
     internal void Log(string kind, object data) =>
@@ -127,8 +136,9 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         "parameters":{"type":"object","properties":{
           "message":{"type":"string","minLength":1,"description":"Brief next action for the current scene and its visible result."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
+          "goalChange":{"type":"string","description":"Visible change toward the goal for progress or completion."},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
-            "properties":{"task":{"type":"string","description":"Confirmed task and current step shown in game. Put strategies in plan. Empty to clear on completion."},
+            "properties":{"task":{"type":"string","description":"Verbatim task tracker or journal text. Put inferences in plan. Empty to clear on completion."},
             "prerequisite":{"type":"string","description":"Separate blocking requirement and its current step. Empty when resolved."},
             "reason":{"type":"string","description":"Evidence for the change."}},
             "required":["task","reason"],"additionalProperties":false},
@@ -159,8 +169,16 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                 yield return ForgetImage;
             }
         }
-        if (settings.Enabled && settings.AllowTimedWait && input.CanAppend) yield return TimedWait;
-        yield return Send;
+        if (settings.Enabled && settings.AllowTimedWait && input.CanAppend)
+        {
+            yield return TimedWait;
+            var send = Send.DeepClone();
+            send["function"]!["parameters"]!["properties"]!["reviewHoldSeconds"] = JsonNode.Parse("""
+                {"type":"number","minimum":0,"description":"Optional. After the hint is acknowledged, let play continue for nextObservationSeconds, then hold input for this many seconds to inspect the result. Requires both values. New hints resume play."}
+                """);
+            yield return send;
+        }
+        else yield return Send;
     }
 
     /// <summary>可选的公开配图先于实时画面放置，旧来源编号不跨轮。</summary>
@@ -174,6 +192,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         }
         Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
+            deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
             input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
@@ -181,7 +200,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     /// <summary>允许模型自行决定下一次唤醒时间和预读。</summary>
     private sealed record Report(string? Message, string? State, string? Objective, string? Evidence,
         string? Plan, string? Expected, string? Outcome, bool? Replan, HistoryRead[]? NextRead,
-        double? NextObservationSeconds, TaskUpdate? TaskUpdate, int[]? SourceIds, Excerpt[]? SourceEvidence);
+        double? NextObservationSeconds, TaskUpdate? TaskUpdate, int[]? SourceIds, Excerpt[]? SourceEvidence,
+        string? GoalChange, double? ReviewHoldSeconds);
 
     /// <summary>模型给出的单个来源编号和原文，必须与本轮已返回的数据核对。</summary>
     private sealed record Excerpt(int SourceId, string? Quote);
@@ -207,16 +227,23 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
             throw new ArgumentException("Invalid in-game message");
         var state = value.State is "blocked" or "complete" or "progress" or "waiting" ? value.State : "unknown";
-        var outcome = value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
+        var goalChange = string.IsNullOrWhiteSpace(value.GoalChange) ? null : value.GoalChange.Trim();
+        if (state is "progress" or "complete" && goalChange is null) state = "unknown";
+        var outcome = input.LastDelivery?.Outcome == "pending" && !string.IsNullOrWhiteSpace(value.Evidence) &&
+            value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
+        var reviewHoldSeconds = send && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
+            value.NextObservationSeconds is >= 0 and < double.PositiveInfinity &&
+            value.ReviewHoldSeconds is > 0 and < double.PositiveInfinity ? value.ReviewHoldSeconds : null;
         var update = value.TaskUpdate is { Task: not null } change && !string.IsNullOrWhiteSpace(change.Reason) ? change : null;
         var adopted = value.SourceIds?.Where(id => id > 0 && id <= _sources.Count).Distinct().ToArray();
         var citations = adopted?.Select(id => Check(id, value.SourceEvidence)).ToArray();
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
-            taskUpdate = update, sourceIds = adopted, citations, value.Expected, value.NextObservationSeconds });
+            taskUpdate = update, sourceIds = adopted, citations, value.Expected, value.NextObservationSeconds,
+            goalChange, reviewHoldSeconds });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds,
-            update, _turn, citations, GuideReference: _reference);
+            update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -304,6 +331,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         _history = new(view.History);
         Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id) });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
+            keysSinceDelivery = KeysSinceDelivery(view.History),
             newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
         images.Add(HistoryTools.Image(view.Jpeg));

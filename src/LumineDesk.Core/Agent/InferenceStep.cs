@@ -68,11 +68,11 @@ public sealed class InferenceStep
         var thought = string.Empty;
         IReadOnlyList<ActionSlice> action;
         string? rawOutput = null;
+        AdvisorHint? hint = null;
         try
         {
             // 1. 缩放并编码当前帧。为控制执行记录体积，图片不写入记录（processed_frame 保持 null，与原版不同），只记尺寸和耗时。
             byte[]? jpeg = null;
-            AdvisorHint? hint = null;
             if (frame is not null)
             {
                 var encoded = _encoder.Encode(frame, _frameSize);
@@ -111,10 +111,11 @@ public sealed class InferenceStep
                     .ConfigureAwait(false);
                 if (hint is not null)
                 {
-                    _supervisor?.Acknowledge(hint);
+                    _supervisor?.Acknowledge(hint, true);
                     record["advisor_hint_sent"] = true;
                     if (hint.TurnId is not null) record["advisor_turn_id"] = hint.TurnId;
                     record["advisor_replan_requested"] = hint.Replan;
+                    hint = null;
                 }
             }
             finally
@@ -180,6 +181,7 @@ public sealed class InferenceStep
         }
         catch (Exception exception)
         {
+            if (hint is not null) _supervisor?.Acknowledge(hint, false);
             thought = string.Empty;
             action = ActionProtocol.EmptyBatch();
             record["error"] = exception.Message;

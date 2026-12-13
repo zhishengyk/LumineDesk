@@ -406,6 +406,47 @@ public sealed class GuideToolTests
         Assert.Contains("source-page-text", messages.Last()!["content"]!.ToString());
     }
 
+    /// <summary>目标进展与单次建议执行结果分别取证，普通消息仍可发出。</summary>
+    [Theory]
+    [InlineData("progress", null, "Still locked", "unknown", "failed")]
+    [InlineData("complete", " ", "", "unknown", "unknown")]
+    [InlineData("progress", "One more exit found", "Still locked", "progress", "failed")]
+    public async Task ProgressAndAttemptUseSeparateEvidence(string state, string? goalChange, string evidence,
+        string expectedState, string expectedOutcome)
+    {
+        var reply = Call("send_to_lumine", new { state, goalChange, evidence, message = "Try another door", outcome = "failed" });
+        var handler = new StubHandler().Json("/v1/chat/completions", reply);
+        using var http = new AdvisorHttp(handler);
+        var attempt = new ProgressNote("Leave", "", "", "Open door", "Outside", "pending", "attempt");
+        var result = await new AdvisorModel(http).AssessAsync(_settings, new("game", "goal", [1], LastDelivery: attempt), default);
+        Assert.Equal(expectedState, result.State);
+        Assert.Equal(expectedOutcome, result.Outcome);
+        Assert.Equal("Try another door", result.Hint);
+    }
+
+    /// <summary>等待授权、消息提交和两个复查时间必须同时具备，普通观察不能开计时器。</summary>
+    [Theory]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, false)]
+    public async Task ReviewRequiresSubmittedHintAndBothTimes(bool allow, bool append, bool send, bool delay)
+    {
+        _settings.AllowTimedWait = allow;
+        var report = new { message = "Check the exit", nextObservationSeconds = delay ? 3 : (int?)null, reviewHoldSeconds = 5 };
+        var reply = send ? Call("send_to_lumine", report) : JsonSerializer.Serialize(new
+        {
+            choices = new[] { new { message = new { content = JsonSerializer.Serialize(report) } } },
+        });
+        var handler = new StubHandler().Json("/v1/chat/completions", reply);
+        using var http = new AdvisorHttp(handler);
+        var result = await new AdvisorModel(http).AssessAsync(_settings, new("game", "goal", [1], CanAppend: append), default);
+        Assert.Equal(allow && append && send && delay ? (double?)5 : null, result.ReviewHoldSeconds);
+        var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        Assert.Equal(allow && append, request["tools"]!.ToString().Contains("reviewHoldSeconds", StringComparison.Ordinal));
+    }
+
     /// <summary>普通 JSON 和只读模式均不能发起定时等待。必须由有授权的单独工具调用提交。</summary>
     [Theory]
     [InlineData(true, true, true)]
