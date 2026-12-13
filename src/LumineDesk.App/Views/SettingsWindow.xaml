@@ -135,12 +135,12 @@
                             <StackPanel Visibility="{Binding SearchEnabled, Converter={StaticResource BoolToVisibility}}">
                                 <ComboBox HorizontalAlignment="Stretch" Margin="0,6" SelectedIndex="{Binding Provider, Mode=TwoWay}"
                                           AutomationProperties.Name="{l:Tr supervisor.search}">
-                                    <ComboBoxItem Content="{l:Tr supervisor.native}" />
-                                    <ComboBoxItem Content="Exa MCP" />
-                                    <ComboBoxItem Content="SearXNG" />
+                                    <ComboBoxItem Content="{l:Tr supervisor.auto}" />
+                                    <ComboBoxItem Content="FreeResearch" />
+                                    <ComboBoxItem Content="{l:Tr supervisor.custom}" />
                                 </ComboBox>
                                 <ui:TextBox Margin="0,0,0,6" PlaceholderText="https://example.com/search"
-                                            Visibility="{Binding UseSearXng, Converter={StaticResource BoolToVisibility}}"
+                                            Visibility="{Binding UseCustomSearch, Converter={StaticResource BoolToVisibility}}"
                                             Text="{Binding SearchUrl, UpdateSourceTrigger=PropertyChanged}" />
                                 <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="{l:Tr supervisor.searchNote}" />
                             </StackPanel>

@@ -374,8 +374,12 @@ public class CompositionTests
         Assert.Empty(assistant.ApiKey);
         assistant.Enabled = true;
         assistant.SearchEnabled = true;
-        assistant.Provider = (int)SearchProvider.SearXng;
-        Assert.True(assistant.UseSearXng);
+        Assert.Equal(["Auto", "FreeResearch", "Custom"], Enum.GetNames<SearchProvider>());
+        Assert.Equal((int)SearchProvider.Auto, assistant.Provider);
+        assistant.Provider = (int)SearchProvider.FreeResearch;
+        Assert.False(assistant.UseCustomSearch);
+        assistant.Provider = (int)SearchProvider.Custom;
+        Assert.True(assistant.UseCustomSearch);
         Assert.True(current.Supervisor.Enabled);
         assistant.Enabled = false;
         assistant.SearchEnabled = false;

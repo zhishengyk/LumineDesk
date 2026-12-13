@@ -90,7 +90,7 @@ public sealed partial class SupervisorViewModel : ObservableObject
         set { if (value != SearchEnabled) { Current.SearchEnabled = value; Changed(nameof(SearchEnabled)); } }
     }
 
-    /// <summary>显式选择检索服务，禁止悄悄回退到其他提供方。</summary>
+    /// <summary>显式选择检索模式，只有 Auto 支持切换服务。</summary>
     public int Provider
     {
         get => (int)Current.Provider;
@@ -98,13 +98,13 @@ public sealed partial class SupervisorViewModel : ObservableObject
         {
             if (value == Provider || !Enum.IsDefined((SearchProvider)value)) return;
             Current.Provider = (SearchProvider)value;
-            OnPropertyChanged(nameof(UseSearXng));
+            OnPropertyChanged(nameof(UseCustomSearch));
             Changed(nameof(Provider));
         }
     }
 
-    /// <summary>仅指定搜索实例时显示地址。</summary>
-    public bool UseSearXng => Current.Provider == SearchProvider.SearXng;
+    /// <summary>只对自定义搜索显示接口地址。</summary>
+    public bool UseCustomSearch => Current.Provider == SearchProvider.Custom;
 
     /// <summary>自选搜索端点。</summary>
     public string SearchUrl
@@ -184,9 +184,14 @@ public sealed partial class SupervisorViewModel : ObservableObject
         if (snapshot.Plan.Length > 0) lines.Add(T("plan") + snapshot.Plan);
         if (snapshot.Hint.Length > 0) lines.Add(T("hint") + snapshot.Hint);
         if (snapshot.ReadCount > 0) lines.Add(T("reads") + snapshot.ReadCount);
+        if (snapshot.SearchCount > 0) lines.Add(T("searches") + snapshot.SearchCount);
         if (snapshot.Delivered > 0) lines.Add(T("sent") + snapshot.Delivered);
         if (snapshot.Outcome is "success" or "failed") lines.Add(T("outcome_" + snapshot.Outcome));
-        if (snapshot.Search.Length > 0) lines.Add(T(snapshot.Search));
+        if (snapshot.Search.Length > 0)
+        {
+            var routes = Sources.Select(source => source.Via).Distinct();
+            lines.Add(T(snapshot.Search) + "  " + string.Join(", ", routes));
+        }
         if (snapshot.MemoryError) lines.Add(T("memoryError"));
         Summary = string.Join(Environment.NewLine, lines);
     }

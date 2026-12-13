@@ -11,72 +11,38 @@ public sealed class SupervisorTests
 {
     /// <summary>同一房间反复尝试门把手。</summary>
     private static readonly Assessment Stuck = new("blocked", "Find the exit", "Same locked door",
-        "Check the hall", "Try the other door", "Outside", "Quest Hall exit", [], "unknown");
+        "Check the hall", "Try the other door", "Outside", "unknown");
 
-    /// <summary>模型报告等待、进展或证据不足时，连续按相同的键也不干预。</summary>
-    [Theory]
-    [InlineData("waiting")]
-    [InlineData("progress")]
-    [InlineData("unknown")]
-    public void RepeatedInputAloneDoesNotTrigger(string state)
+    /// <summary>模型可在长检索后重新取图，建议绑定刷新后的签名，不依赖原图的时刻。</summary>
+    [Fact]
+    public async Task FreshFrameDuringToolCallReplacesSceneReference()
     {
-        var policy = new SupervisorPolicy();
-        for (var i = 0; i < 8; i++)
+        var fake = new Replay { Refresh = true };
+        var worker = new SupervisorWorker(fake.Context(true) with { IntervalMs = 10000 }, fake.Options);
+        try
         {
-            var result = policy.Evaluate(Stuck with { State = state, Hint = "", Query = "" }, true);
-            Assert.False(result.Suggest);
-            Assert.Null(result.Query);
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => fake.Calls == 1 && worker.NeedsFrame);
+            fake.Now = 30;
+            worker.Offer([2], [255], 2);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var hint = worker.Offer([3], [255], 3);
+            Assert.NotNull(hint);
+            Assert.False(hint.Replan);
+            Assert.Equal("Try the other door", hint.Text);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
         }
     }
 
-    /// <summary>模型自行选择检索、提示或观察，目标改名和等待次数不构成门槛。</summary>
-    [Fact]
-    public void ModelControlsSearchAndAdvice()
-    {
-        var policy = new SupervisorPolicy();
-        var result = policy.Evaluate(Stuck with { State = "waiting" }, true);
-        Assert.False(result.Suggest);
-        Assert.Equal("Quest Hall exit", result.Query);
-        Assert.True(policy.Evaluate(Stuck with { Objective = "Changed", Query = "" }, true).Suggest);
-        Assert.Null(policy.Evaluate(Stuck, false).Query);
-        Assert.False(policy.Evaluate(Stuck with { Hint = "<invalid>", Query = "" }, false).Suggest);
-        Assert.False(policy.Evaluate(Stuck with { Hint = "", Query = "" }, false).Suggest);
-    }
-
-    /// <summary>模型可以自行选取来源，越界或已消费的引用不能注入。</summary>
-    [Fact]
-    public void ReferencesAreBoundToTheActualResponse()
-    {
-        var policy = new SupervisorPolicy();
-        var source = new GuideSource("First", "https://a.example", "First guide");
-        policy.SetSources([source]);
-        var value = Stuck with { Query = "", Citations = [1] };
-        Assert.Equal(source, Assert.Single(policy.Evaluate(value, true).References!));
-        Assert.False(policy.Evaluate(value, true).Suggest);
-        policy.SetSources([source]);
-        Assert.False(policy.Evaluate(value with { Citations = [2] }, true).Suggest);
-    }
-
-    /// <summary>禁止将疑似账号、密钥或私有 URL 用作检索词。</summary>
-    [Theory]
-    [InlineData("UID 123456789")]
-    [InlineData("https://private.example/")]
-    [InlineData("player@example.com")]
-    [InlineData("token example")]
-    public void PrivateQueryDoesNotLeaveClient(string query)
-    {
-        var policy = new SupervisorPolicy();
-        for (var i = 0; i < 5; i++)
-        {
-            Assert.Null(policy.Evaluate(Stuck with { Query = query }, true).Query);
-        }
-    }
-
-    /// <summary>确保只在下一张匹配且未过期的帧附带一次提示，并区分回执与结果。</summary>
+    /// <summary>确保只在下一张画面匹配的帧附带一次提示，并区分回执与结果。</summary>
     [Theory]
     [InlineData(0, 1, true, true)]
     [InlineData(255, 1, true, false)]
-    [InlineData(0, 20, true, false)]
+    [InlineData(0, 20, true, true)]
     [InlineData(0, 1, false, false)]
     public async Task HintIsBoundToFrameAndServer(int signature, int elapsed, bool append, bool accepted)
     {
@@ -187,6 +153,8 @@ public sealed class SupervisorTests
         internal CancellationToken LastToken;
         /// <summary>观察、签名和持久化调用统计。</summary>
         internal int Calls, Signatures, Loads, Saves;
+        /// <summary>模拟模型主动申请当前画面。</summary>
+        internal bool Refresh;
         /// <summary>创建与生产环境相同、采样间隔缩短的上下文。</summary>
         internal SupervisorContext Context(bool append) => new(this, this, this, this, "sample", "goal", append, append, default, 1);
         /// <inheritdoc />
@@ -196,12 +164,18 @@ public sealed class SupervisorTests
             Interlocked.Increment(ref Calls);
             if (Gate is not null) await Gate.Task;
             Returned.TrySetResult();
+            if (Refresh)
+            {
+                var next = await input.Refresh!(token);
+                Assert.Equal(2, next.FrameId);
+                return Stuck with { Replan = false };
+            }
             return Stuck;
         }
         /// <inheritdoc />
         public Task<bool> ProbeAsync(SupervisorSettings options, CancellationToken token) => throw new NotSupportedException();
         /// <inheritdoc />
-        public Task<GuideSource[]> FindAsync(SupervisorSettings options, string query, CancellationToken token) => throw new NotSupportedException();
+        public Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest query, CancellationToken token) => throw new NotSupportedException();
         /// <inheritdoc />
         public ProgressNote[] Load(string scope) { Interlocked.Increment(ref Loads); return []; }
         /// <inheritdoc />

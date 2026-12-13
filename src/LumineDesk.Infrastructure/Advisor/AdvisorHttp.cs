@@ -14,10 +14,7 @@ public sealed class AdvisorHttp : IDisposable
     /// <summary>允许用离线处理器验证请求形状。</summary>
     public AdvisorHttp(HttpMessageHandler? handler = null)
     {
-        _client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        {
-            Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = 1024 * 1024,
-        };
+        _client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     }
 
     /// <summary>仅给用户配置的模型服务添加认证，搜索引擎永远不接收模型密钥。</summary>

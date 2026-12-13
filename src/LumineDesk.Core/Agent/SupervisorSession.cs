@@ -9,7 +9,8 @@ namespace LumineDesk.Core.Agent;
 /// <summary>供设置面板轮询的只读结果。消息中不包含凭据或原始 HTTP 响应。</summary>
 public sealed record SupervisorStatus(string Phase, bool ObserveOnly = false, string Objective = "",
     string Evidence = "", string Plan = "", string Hint = "", string Outcome = "",
-    string Search = "", GuideSource[]? Sources = null, int Delivered = 0, bool MemoryError = false, int ReadCount = 0);
+    string Search = "", GuideSource[]? Sources = null, int Delivered = 0, bool MemoryError = false, int ReadCount = 0,
+    int SearchCount = 0);
 
 /// <summary>每次游戏会话独立的助手。停用、接管与上下文重置都丢掉整个旧工作者。</summary>
 public sealed class SupervisorSession : IAgentMonitor, IDisposable

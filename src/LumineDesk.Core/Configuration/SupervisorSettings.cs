@@ -18,10 +18,10 @@ public sealed class SupervisorSettings
     /// <summary>允许发送公开的任务检索词。</summary>
     public bool SearchEnabled { get; set; }
 
-    /// <summary>由用户明确选择搜索服务，不自动将请求转给第三方。</summary>
+    /// <summary>默认使用模型原生搜索，失败时转入本机 FreeResearch。</summary>
     public SearchProvider Provider { get; set; }
 
-    /// <summary>独立 SearXNG 实例的搜索地址。</summary>
+    /// <summary>用户自定义的 JSON 搜索接口地址。</summary>
     public string SearchUrl { get; set; } = "";
 
     /// <summary>为后台工作者冻结当前值。</summary>
@@ -37,13 +37,13 @@ public sealed class SupervisorSettings
         && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "";
 }
 
-/// <summary>搜索模式。选择前不进行任何外部探测。</summary>
+/// <summary>与界面顺序一致，单独的总开关控制是否联网。</summary>
 public enum SearchProvider
 {
-    /// <summary>当前网关的 Responses 搜索工具。</summary>
-    Native,
-    /// <summary>Exa 托管的 MCP 搜索。</summary>
-    Exa,
-    /// <summary>用户提供的 SearXNG JSON 服务。</summary>
-    SearXng,
+    /// <summary>模型原生搜索不可用时交给 FreeResearch。</summary>
+    Auto,
+    /// <summary>直接使用 DeepSeek Harness 的免费搜索插件。</summary>
+    FreeResearch,
+    /// <summary>只使用用户提供的 JSON 搜索服务。</summary>
+    Custom,
 }

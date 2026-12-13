@@ -5,7 +5,7 @@ using LumineDesk.Core.Protocol;
 namespace LumineDesk.Core.Agent;
 
 /// <summary>单次游戏会话的只读工具数据源。只记录模型动作，绝不采集用户输入。</summary>
-internal sealed class SessionHistory(int imageBudget = 64 * 1024 * 1024)
+internal sealed class SessionHistory(long? imageBudget = null)
 {
     /// <summary>短锁只保护引用和索引，不在锁内编码、联网或读写文件。</summary>
     private readonly object _gate = new();
@@ -27,13 +27,18 @@ internal sealed class SessionHistory(int imageBudget = 64 * 1024 * 1024)
     /// <summary>记录模型输入图，与动作及决策统一为一开始的编号。</summary>
     internal void Capture(int index, double at, byte[] jpeg)
     {
-        if (index < 0 || jpeg.Length == 0 || jpeg.Length > imageBudget) return;
+        if (index < 0 || jpeg.Length == 0) return;
+        // 按 .NET 最近报告的内存余量动态收缩。仅回放测试传入固定预算。
+        var memory = GC.GetGCMemoryInfo();
+        var headroom = Math.Max(0, memory.HighMemoryLoadThresholdBytes - memory.MemoryLoadBytes);
+        var budget = imageBudget ?? Math.Max(jpeg.Length, headroom / 32);
+        if (jpeg.Length > budget) return;
         lock (_gate)
         {
             _first = Math.Min(_first, index);
             _frames.Enqueue(new(index + 1, at, jpeg));
             _bytes += jpeg.Length;
-            while (_bytes > imageBudget) _bytes -= _frames.Dequeue().Jpeg.Length;
+            while (_bytes > budget) _bytes -= _frames.Dequeue().Jpeg.Length;
         }
     }
 
@@ -107,8 +112,8 @@ internal sealed class SessionHistory(int imageBudget = 64 * 1024 * 1024)
         public HistoryPage Read(HistoryRead request)
         {
             var kind = request.Kind;
-            var size = Math.Min(request.Count, kind == "frames" ? 4 : 96);
-            if (size < 1 || request.Before is <= 0 || request.Ids is { Length: > 96 })
+            var size = request.Count;
+            if (size < 1 || request.Before is <= 0)
                 throw new ArgumentException("Invalid range");
             lock (owner._gate)
             {

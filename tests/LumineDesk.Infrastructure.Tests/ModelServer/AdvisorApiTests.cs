@@ -13,6 +13,15 @@ namespace LumineDesk.Infrastructure.Tests.ModelServer;
 /// <summary>完全离线的视觉、搜索与请求契约测试。</summary>
 public sealed class AdvisorApiTests
 {
+    /// <summary>关闭实际联网，验证没有可用插件时能区分失败和有效搜索。</summary>
+    private sealed class NoProvider : IFreeResearch
+    {
+        /// <inheritdoc />
+        public Task<GuideSource[]> SearchAsync(GuideRequest request, CancellationToken token) => throw new NotSupportedException();
+        /// <inheritdoc />
+        public Task<string> FetchAsync(string url, int offset, int? length, CancellationToken token) => throw new NotSupportedException();
+    }
+
     /// <summary>测试专用端点与假密钥。</summary>
     private readonly SupervisorSettings _options = new()
     {
@@ -49,7 +58,7 @@ public sealed class AdvisorApiTests
         var model = new AdvisorModel(http);
         var history = new History();
         const string path = "/v1/chat/completions";
-        var input = new AdvisorInput("game", "goal", [1, 2, 3], [], history);
+        var input = new AdvisorInput("game", "goal", [1, 2, 3], history);
         var answer = """{"state":"waiting","objective":"x","evidence":"y","plan":"z","outcome":"unknown","nextRead":[{"kind":"decisions","count":15}]}""";
         var done = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = answer } } } });
         var calls = new[] { new HistoryRead("actions", 37, 81), new HistoryRead("frames", 1, Ids: [21]) }
@@ -83,7 +92,7 @@ public sealed class AdvisorApiTests
         using var http = new AdvisorHttp(handler);
         var model = new AdvisorModel(http);
         var history = new History();
-        var input = new AdvisorInput("game", "goal", [1], [], history);
+        var input = new AdvisorInput("game", "goal", [1], history);
         var answer = """{"state":"waiting","objective":"x","evidence":"y","plan":"z","outcome":"unknown"}""";
         handler.Json("/v1/chat/completions", JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = answer } } } }));
         Assert.Equal(0, (await model.AssessAsync(_options, input, default)).ReadCount);
@@ -104,7 +113,7 @@ public sealed class AdvisorApiTests
         Assert.Contains("data:image/png", Encoding.UTF8.GetString(handler.Requests.Single().Body));
         var content = """{"state":"progress","objective":"room","evidence":"door","plan":"open","outcome":"unknown"}""";
         handler.Json("/v1/chat/completions", JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }));
-        var value = await model.AssessAsync(_options, new AdvisorInput("game", "goal", [1, 2, 3], []), default);
+        var value = await model.AssessAsync(_options, new AdvisorInput("game", "goal", [1, 2, 3]), default);
         Assert.Equal("room", value.Objective);
         var request = handler.Requests.Last();
         Assert.Equal("Bearer test-only", request.Headers["Authorization"]);
@@ -117,30 +126,25 @@ public sealed class AdvisorApiTests
     {
         var handler = new StubHandler().Json("/v1/responses", """{"output":[{"type":"message"}]}""");
         using var http = new AdvisorHttp(handler);
-        var search = new GuideSearch(http);
-        await Assert.ThrowsAsync<NotSupportedException>(() => search.FindAsync(_options, "quest", default));
+        var search = new GuideSearch(http, new NoProvider());
+        await Assert.ThrowsAsync<NotSupportedException>(() => search.FindAsync(_options, new("quest"), default));
         handler.Json("/v1/responses", """
             {"output":[{"type":"web_search_call","status":"completed"},{"type":"message","content":[
               {"text":"Turn at the gate https://sample.example/guide","annotations":[
                 {"type":"url_citation","url":"https://sample.example/guide","title":"Source"}]}]}]}
             """);
-        var result = await search.FindAsync(_options, "quest", default);
+        var result = await search.FindAsync(_options, new("quest"), default);
         Assert.Equal("Source", Assert.Single(result).Title);
         Assert.Contains("web_search", Encoding.UTF8.GetString(handler.Requests.Last().Body));
     }
 
     /// <summary>独立搜索不带模型密钥或画面，关闭任一开关后不触网。</summary>
     [Theory]
-    [InlineData(SearchProvider.Exa)]
-    [InlineData(SearchProvider.SearXng)]
+    [InlineData(SearchProvider.Custom)]
     public async Task ExternalSearchIsExplicitAndKeyless(SearchProvider provider)
     {
         _options.Provider = provider;
         var handler = new StubHandler()
-            .Json("/mcp", """
-                event: message
-                data: {"result":{"content":[{"type":"text","text":"Title: Document\nURL: https://guide.example\nHighlights:\nTest source with usable details"}]}}
-                """)
             .Json("/search", """
                 {"results":[{"title":"Document","url":"https://guide.example","content":"Test source with usable details"},
                 {"title":"unsafe","url":"file:///secret","content":"Local files must not be linked"}]}
@@ -148,13 +152,13 @@ public sealed class AdvisorApiTests
         using var http = new AdvisorHttp(handler);
         var search = new GuideSearch(http);
         _options.SearchEnabled = false;
-        Assert.Empty(await search.FindAsync(_options, "quest", default));
+        Assert.Empty(await search.FindAsync(_options, new("quest"), default));
         _options.SearchEnabled = true;
         _options.Enabled = false;
-        Assert.Empty(await search.FindAsync(_options, "quest", default));
+        Assert.Empty(await search.FindAsync(_options, new("quest"), default));
         Assert.Empty(handler.Requests);
         _options.Enabled = true;
-        Assert.Equal("Document", Assert.Single(await search.FindAsync(_options, "quest", default)).Title);
+        Assert.Equal("Document", Assert.Single(await search.FindAsync(_options, new("quest"), default)).Title);
         var request = Assert.Single(handler.Requests);
         Assert.False(request.Headers.ContainsKey("Authorization"));
         Assert.DoesNotContain("test-only", Encoding.UTF8.GetString(request.Body));

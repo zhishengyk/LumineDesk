@@ -84,7 +84,7 @@ internal sealed class SupervisorWorker
         _ = Completion.ContinueWith(_ => _stop.Dispose(), TaskScheduler.Default);
     }
 
-    /// <summary>非阻塞发布帧，且仅在未过期、画面相近时领取建议。</summary>
+    /// <summary>非阻塞发布帧，且仅在画面相近时领取建议。</summary>
     internal AdvisorHint? Offer(byte[] jpeg, int[] signature, int frameId = 0)
     {
         if (_stop.IsCancellationRequested)
@@ -98,7 +98,7 @@ internal sealed class SupervisorWorker
             _frames.Writer.TryWrite(sample);
         }
         var ticket = Interlocked.Exchange(ref _pending, null);
-        if (ticket is null || sample.Time - ticket.Frame.Time > 12 ||
+        if (ticket is null ||
             signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
         {
             return null;
@@ -142,19 +142,15 @@ internal sealed class SupervisorWorker
             try { history.AddRange(_context.Memory.Load(_scope)); }
             catch (Exception) { _status = _status with { MemoryError = true }; }
 
-            var policy = new SupervisorPolicy();
             await foreach (var frame in _frames.Reader.ReadAllAsync(token))
             {
                 token.ThrowIfCancellationRequested();
-                if (_context.Clock.Now - frame.Time > 2)
-                {
-                    Volatile.Write(ref _sampleRequested, 1);
-                    continue;
-                }
-
+                var delay = TimeSpan.FromMilliseconds(_context.IntervalMs);
                 try
                 {
-                    await AnalyzeAsync(frame, history, policy, token);
+                    var next = await AnalyzeAsync(frame, history, token);
+                    if (next is >= 0 && next.Value < TimeSpan.MaxValue.TotalSeconds)
+                        delay = TimeSpan.FromSeconds(next.Value);
                     failures = 0;
                 }
                 catch (Exception) when (!token.IsCancellationRequested)
@@ -164,7 +160,14 @@ internal sealed class SupervisorWorker
                     failures = Math.Min(failures + 1, 3);
                 }
 
-                await Task.Delay(_context.IntervalMs << failures, token);
+                if (failures > 0) delay = TimeSpan.FromMilliseconds(_context.IntervalMs << failures);
+                // 长等待拆成可取消的计时段，以适配 Task.Delay 的平台计时器范围。
+                while (delay > TimeSpan.FromMilliseconds(int.MaxValue))
+                {
+                    await Task.Delay(int.MaxValue, token);
+                    delay -= TimeSpan.FromMilliseconds(int.MaxValue);
+                }
+                await Task.Delay(delay, token);
                 Volatile.Write(ref _sampleRequested, 1);
             }
         }
@@ -174,8 +177,8 @@ internal sealed class SupervisorWorker
         }
     }
 
-    /// <summary>先验证上次尝试，再决定当前是否需要纠偏。检索资料留给下一张新图核对。</summary>
-    private async Task AnalyzeAsync(Sample frame, List<ProgressNote> history, SupervisorPolicy policy, CancellationToken token)
+    /// <summary>将历史和采集接口交给模型；只交接显式提交的游戏建议。</summary>
+    private async Task<double?> AnalyzeAsync(Sample frame, List<ProgressNote> history, CancellationToken token)
     {
         var sent = Interlocked.Exchange(ref _sent, null);
         if (sent is not null)
@@ -185,48 +188,37 @@ internal sealed class SupervisorWorker
             Persist(history.Count, history[^1], token);
         }
 
-        var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, policy.Sources,
-            History.Snapshot(history, frame.Id), _prefetch, frame.Id, frame.At, _settings.SearchEnabled);
+        // 更新当前图时同步刷新历史和建议的参考签名，旧画面不再参与场景比较。
+        async Task<AdvisorView> Refresh(CancellationToken cancel)
+        {
+            Volatile.Write(ref _sampleRequested, 1);
+            frame = await _frames.Reader.ReadAsync(cancel).ConfigureAwait(false);
+            return new(frame.Jpeg, frame.Id, frame.At, History.Snapshot(history, frame.Id));
+        }
+
+        var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, History.Snapshot(history, frame.Id),
+            _prefetch, frame.Id, frame.At, _settings.SearchEnabled ? _context.Search : null, Refresh,
+            _context.CanAppend, _context.CanReplan);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
-        if (_context.Clock.Now - frame.Time > 12)
-        {
-            _status = _status with { Phase = "stale" };
-            return;
-        }
-
         _prefetch = result.NextRead;
-        var decision = policy.Evaluate(result, _settings.SearchEnabled);
+        var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";
         Interlocked.Exchange(ref _pending, null);
-        if (_context.CanAppend && decision.Suggest)
+        if (_context.CanAppend && !string.IsNullOrWhiteSpace(result.Hint))
         {
-            Interlocked.Exchange(ref _pending, new Ticket(new(result.Hint, _context.CanReplan), frame, result.Objective, result.Expected));
+            var hint = new AdvisorHint(result.Hint, _context.CanReplan && result.Replan);
+            Interlocked.Exchange(ref _pending, new Ticket(hint, frame, result.Objective, result.Expected));
         }
 
-        _status = new(decision.Phase, !_context.CanAppend, result.Objective, result.Evidence, result.Plan,
-            decision.Suggest ? result.Hint : "", result.Outcome, decision.SearchStatus, decision.References,
-            MemoryError: _status.MemoryError, ReadCount: _status.ReadCount + result.ReadCount);
+        _status = new(phase, !_context.CanAppend, result.Objective, result.Evidence, result.Plan,
+            result.Hint, result.Outcome, result.Sources is { Length: > 0 } ? "retrieved" : "", result.Sources,
+            MemoryError: _status.MemoryError, ReadCount: _status.ReadCount + result.ReadCount,
+            SearchCount: _status.SearchCount + result.SearchCount);
         token.ThrowIfCancellationRequested();
-        var updated = Remember(history, result, decision.Phase, frame.At, frame.Id, History.Run);
+        var updated = Remember(history, result, phase, frame.At, frame.Id, History.Run);
         if (updated >= 0) Persist(updated + 1, history[updated], token);
         Persist(history.Count, history[^1], token);
-
-        if (decision.Query is { } query)
-        {
-            token.ThrowIfCancellationRequested();
-            _status = _status with { Search = "searching" };
-            try
-            {
-                var sources = await _context.Search.FindAsync(_settings, query, token);
-                token.ThrowIfCancellationRequested();
-                policy.SetSources(sources);
-                _status = _status with { Search = sources.Length == 0 ? "empty" : "checking" };
-            }
-            catch (Exception) when (!token.IsCancellationRequested)
-            {
-                _status = _status with { Search = "unavailable" };
-            }
-        }
+        return result.NextObservationSeconds;
     }
 
     /// <summary>以追加方式保存观察；存储故障不能阻断模型操作。</summary>

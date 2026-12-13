@@ -42,7 +42,9 @@ public sealed class SessionHistoryTests
         Assert.Equal((18, -43, 2), (latest[0].Slices[0].Dx, latest[0].Slices[0].Dy, latest[0].Slices[0].Wheel));
         Assert.Equal(["f", "mouse1"], latest[0].Slices[0].Keys);
         Assert.Equal(137.1, latest[0].At);
-        var page = view.Read(new("actions", 500));
+        Assert.Equal(137, view.Read(new("actions", 500)).Actions!.Length);
+        Assert.Equal(137, view.Read(new("frames", 500)).Frames!.Length);
+        var page = view.Read(new("actions", 107));
         var tail = view.Read(new("actions", 500, page.NextBefore));
         Assert.Null(tail.NextBefore);
         Assert.Equal(Enumerable.Range(1, 137).Reverse(), page.Actions!.Concat(tail.Actions!).Select(x => x.Id));

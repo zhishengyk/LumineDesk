@@ -108,6 +108,24 @@ public sealed class StorageTests : IDisposable
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, "*.tmp"));
     }
 
+    /// <summary>保留旧版的自建搜索服务和助手模型，升级后自动选择对应模式。</summary>
+    [Theory]
+    [InlineData("exa", "Auto")]
+    [InlineData("native", "Auto")]
+    [InlineData("sear_xng", "Custom")]
+    [InlineData("free_research", "FreeResearch")]
+    public void SearchModeMigrationPreservesOtherSettings(string old, string expected)
+    {
+        Directory.CreateDirectory(_directory);
+        var file = Path.Combine(_directory, "settings.json");
+        File.WriteAllText(file, $$$"""{"supervisor":{"model":"vision","provider":"{{{old}}}","search_url":"https://custom.example/search"}}""");
+        var store = new SettingsStore(file, new ReverseProtector(), Microsoft.Extensions.Logging.Abstractions.NullLogger<SettingsStore>.Instance);
+        var config = store.Load().Supervisor;
+        Assert.Equal("vision", config.Model);
+        Assert.Equal("https://custom.example/search", config.SearchUrl);
+        Assert.Equal(expected, config.Provider.ToString());
+    }
+
     /// <summary>记忆按目标隔离并跨实例恢复，取消后不能覆盖旧记录。</summary>
     [Fact]
     public void TaskMemoryAppendsUpdatesAndIsolatesTasks()

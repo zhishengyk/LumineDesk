@@ -13,13 +13,17 @@ public interface IAdvisorModel
 }
 
 /// <summary>单次观察的只读输入。预读范围来自模型上一次明确返回的请求。</summary>
-public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, GuideSource[] Sources,
-    IAdvisorHistory? History = null, HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, bool SearchEnabled = false);
+public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdvisorHistory? History = null,
+    HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, IGuideSearch? Search = null,
+    Func<CancellationToken, Task<AdvisorView>>? Refresh = null, bool CanAppend = true, bool CanReplan = true);
+
+/// <summary>模型主动更新的画面和同一时刻的历史目录。</summary>
+public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHistory History);
 
 /// <summary>视觉模型判断的当前阶段、证据、下一步和可验证的结果。</summary>
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,
-    string Hint, string Expected, string Query, int[] Citations, string Outcome,
-    HistoryRead[]? NextRead = null, int ReadCount = 0);
+    string Hint, string Expected, string Outcome, HistoryRead[]? NextRead = null, int ReadCount = 0,
+    bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
@@ -29,13 +33,20 @@ public sealed record ProgressNote(string Objective, string Evidence, string Plan
 public sealed record AdvisorHint(string Text, bool Replan);
 
 /// <summary>搜索服务提供的链接与摘要。</summary>
-public sealed record GuideSource(string Title, string Url, string Snippet);
+public sealed record GuideSource(string Title, string Url, string Snippet, string Via = "");
+
+/// <summary>所有检索参数由模型选择。未指定数量时沿用所选服务的默认值。</summary>
+public sealed record GuideRequest(string Query, int? Count = null, string? Objective = null, int? Page = null, int? Depth = null);
 
 /// <summary>按公开检索词查询资料，不接收画面或动作历史。</summary>
 public interface IGuideSearch
 {
     /// <summary>返回带有可核查来源的检索结果。</summary>
-    Task<GuideSource[]> FindAsync(SupervisorSettings options, string query, CancellationToken token);
+    Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest request, CancellationToken token);
+
+    /// <summary>只读取本轮已返回的搜索结果，选择支持正文接口的服务时才提供。</summary>
+    Task<string> FetchAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
+        CancellationToken token) => throw new NotSupportedException();
 }
 
 /// <summary>按任务隔离的进度摘要存储，调用方在后台线程访问。</summary>

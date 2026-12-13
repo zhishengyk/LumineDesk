@@ -58,6 +58,13 @@ public sealed class SettingsStore
         }
 
         var node = ReadDocument();
+        // 迁移旧搜索选项，保留自建服务选择，避免未知枚举破坏整份设置。
+        if (node["supervisor"] is JsonObject supervisor && supervisor["provider"] is JsonValue provider &&
+            provider.TryGetValue<string>(out var name))
+        {
+            if (name.ToLowerInvariant() is "native" or "exa") supervisor["provider"] = "auto";
+            else if (name.ToLowerInvariant() is "sear_xng" or "searxng") supervisor["provider"] = "custom";
+        }
         var settings = node.Deserialize<AppSettings>(SerializerOptions) ?? new AppSettings();
 
         // 调试选项只在本次运行有效：旧版本保存过的值也不读取，启动时全部关闭。

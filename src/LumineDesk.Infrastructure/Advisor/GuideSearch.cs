@@ -6,47 +6,82 @@ using LumineDesk.Core.Ports;
 
 namespace LumineDesk.Infrastructure.Advisor;
 
-/// <summary>三种互斥的检索渠道。用户未选择的服务不接收请求。</summary>
-public sealed class GuideSearch(AdvisorHttp http) : IGuideSearch
+/// <summary>显式选择检索渠道。只有 Auto 在模型原生搜索无结果时继续 FreeResearch。</summary>
+public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = null) : IGuideSearch
 {
+    /// <summary>本机插件只在实际请求时启动。</summary>
+    private readonly IFreeResearch _free = freeResearch ?? new FreeResearch();
+
     /// <inheritdoc />
-    public async Task<GuideSource[]> FindAsync(SupervisorSettings options, string query, CancellationToken token)
+    public async Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest request, CancellationToken token)
     {
-        if (!options.Enabled || !options.SearchEnabled || string.IsNullOrWhiteSpace(query))
+        if (!options.Enabled || !options.SearchEnabled) return [];
+        token.ThrowIfCancellationRequested();
+        if (!IsPublicQuery(request)) throw new ArgumentException("Invalid or private query");
+
+        GuideSource[] Results(IEnumerable<GuideSource> hits, string via)
         {
-            return [];
+            var valid = hits.Where(s => PublicUrl(s.Url)).DistinctBy(s => s.Url)
+                .Select(s => s with { Via = via, Title = string.IsNullOrWhiteSpace(s.Title) ? new Uri(s.Url).Host : s.Title });
+            return (request.Count is { } count ? valid.Take(count) : valid).ToArray();
         }
 
-        var results = options.Provider switch
-        {
-            SearchProvider.Exa => await ExaAsync(query, token).ConfigureAwait(false),
-            SearchProvider.SearXng => await SearXngAsync(options.SearchUrl, query, token).ConfigureAwait(false),
-            SearchProvider.Native => await NativeAsync(options, query, token).ConfigureAwait(false),
-            _ => throw new ArgumentException("Unknown search provider"),
-        };
+        if (options.Provider == SearchProvider.Custom)
+            return Results(await CustomAsync(options.SearchUrl, request, token).ConfigureAwait(false), "Custom");
 
-        return results.Where(source => source.Url.Length <= 1024 && source.Snippet.Length > 10 &&
-                Uri.TryCreate(source.Url, UriKind.Absolute, out var link) && link.Scheme is "http" or "https" &&
-                !link.IsLoopback && link.UserInfo.Length == 0)
-            .DistinctBy(source => source.Url).Take(6)
-            .Select(source => source with
+        if (options.Provider == SearchProvider.Auto)
+        {
+            try
             {
-                Title = string.IsNullOrWhiteSpace(source.Title) ? new Uri(source.Url).Host : Limit(source.Title, 110),
-                Snippet = Limit(source.Snippet, 600),
-            }).ToArray();
+                var native = Results(await NativeAsync(options, request, token).ConfigureAwait(false), "Native");
+                if (native.Length > 0) return native;
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or
+                       TaskCanceledException or JsonException or NotSupportedException or InvalidOperationException or
+                       FormatException or ArgumentException)
+            {
+                // HTTP 成功但没有检索调用或可核查引用，也视为该网关不提供原生检索。
+            }
+        }
+        else if (options.Provider != SearchProvider.FreeResearch)
+            throw new ArgumentException("Unknown search provider");
+
+        token.ThrowIfCancellationRequested();
+        return Results(await _free.SearchAsync(request, token).ConfigureAwait(false), "FreeResearch");
     }
 
-    /// <summary>限制页面摘要进入观察模型的长度。</summary>
-    private static string Limit(string text, int max) => text.Length > max ? text[..max] : text;
+    /// <inheritdoc />
+    public Task<string> FetchAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
+        CancellationToken token)
+    {
+        if (!options.Enabled || !options.SearchEnabled || options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch) ||
+            source.Via != "FreeResearch" || !PublicUrl(source.Url) || offset < 0 || maxCharacters is <= 0)
+            throw new ArgumentException("Invalid fetch");
+        return _free.FetchAsync(source.Url, offset, maxCharacters, token);
+    }
+
+    /// <summary>验证公开检索参数，不限制搜索词长度和自然语言标点。</summary>
+    public static bool IsPublicQuery(GuideRequest request) =>
+        !string.IsNullOrWhiteSpace(request.Query) && request.Count is not <= 0 && request.Page is not <= 0 &&
+        !Regex.IsMatch(request.Query + " " + request.Objective,
+            @"(?i)https?://|www\.|[\w.+-]+@[\w.-]+|\b(?:uid|token|password|bearer)\b|api[_ -]?key|\bsk-|账号|密码|密钥|\d{5,}");
+
+    /// <summary>不把凭据、本地目标或非网页协议当成可浏览的结果。</summary>
+    private static bool PublicUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var link) && link.Scheme is "http" or "https" &&
+        link.HostNameType == UriHostNameType.Dns && link.Host.Contains('.') && !link.IsLoopback &&
+        !link.Host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) && link.UserInfo.Length == 0;
 
     /// <summary>网关必须返回已完成的实际检索与 URL 注释，仅 HTTP 成功不代表联网。</summary>
-    private async Task<List<GuideSource>> NativeAsync(SupervisorSettings settings, string query, CancellationToken token)
+    private async Task<List<GuideSource>> NativeAsync(SupervisorSettings settings, GuideRequest query, CancellationToken token)
     {
         var payload = new
         {
             model = settings.Model.Trim(), store = false,
             tools = new[] { new { type = "web_search" } },
-            input = "Search public gameplay guides for these terms. Cite two independent URLs, one fact per line. " + query,
+            input = "Search for public gameplay guides and cite each source with a URL. " +
+                (query.Count is { } count ? $"Requested number of sources: {count}. " : "") +
+                query.Query + " " + query.Objective,
         };
         var raw = await http.ModelAsync(settings, "responses", payload, token).ConfigureAwait(false);
         var output = JsonNode.Parse(raw)?["output"]?.AsArray() ?? throw new JsonException();
@@ -75,9 +110,9 @@ public sealed class GuideSearch(AdvisorHttp http) : IGuideSearch
                         line = text[..Math.Clamp(start, 0, text.Length)].TrimEnd().Split('\n').Last();
                     }
 
-                    if (line is not null)
+                    if (line is not null || note["title"] is not null)
                     {
-                        results.Add(new(note["title"]?.ToString() ?? "", url, Regex.Replace(line, @"https?://\S+", "").Trim()));
+                        results.Add(new(note["title"]?.ToString() ?? "", url, Regex.Replace(line ?? "", @"https?://\S+", "").Trim()));
                     }
                 }
             }
@@ -86,66 +121,34 @@ public sealed class GuideSearch(AdvisorHttp http) : IGuideSearch
         return results;
     }
 
-    /// <summary>用户指定的独立搜索服务，仅发送关键词和返回格式。</summary>
-    private async Task<List<GuideSource>> SearXngAsync(string url, string query, CancellationToken token)
+    /// <summary>按模型请求翻页；服务没有更多唯一结果、未指定条数或达到请求条数时返回。</summary>
+    private async Task<List<GuideSource>> CustomAsync(string url, GuideRequest request, CancellationToken token)
     {
-        if (!SupervisorSettings.ValidEndpoint(url))
-        {
-            throw new ArgumentException("Invalid search URL");
-        }
-
-        var request = new HttpRequestMessage(HttpMethod.Get, url.Trim() + "?format=json&q=" + Uri.EscapeDataString(query));
-        var raw = await http.SendAsync(request, null, token).ConfigureAwait(false);
-        var hits = JsonNode.Parse(raw)?["results"]?.AsArray() ?? throw new JsonException();
-        return hits.OfType<JsonObject>().Select(item => new GuideSource(item["title"]?.ToString() ?? "",
-            item["url"]?.ToString() ?? "", item["content"]?.ToString() ?? "")).ToList();
-    }
-
-    /// <summary>调用 Exa 的公开 MCP 工具，兼容 JSON 和 SSE 响应。只读取结果中的标题、链接和摘录。</summary>
-    private async Task<List<GuideSource>> ExaAsync(string query, CancellationToken token)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Post, "https://mcp.exa.ai/mcp")
-        {
-            Content = AdvisorHttp.Json(new
-            {
-                jsonrpc = "2.0", id = 1, method = "tools/call",
-                @params = new { name = "web_search_exa", arguments = new { query, numResults = 6 } },
-            }),
-        };
-        request.Headers.Accept.ParseAdd("application/json, text/event-stream");
-        var raw = await http.SendAsync(request, null, token).ConfigureAwait(false);
-        var messages = raw.TrimStart().StartsWith('{') ? [raw] :
-            raw.Split('\n').Where(line => line.StartsWith("data:", StringComparison.Ordinal)).Select(line => line[5..]);
+        if (!SupervisorSettings.ValidEndpoint(url)) throw new ArgumentException("Invalid search URL");
         var hits = new List<GuideSource>();
-        foreach (var message in messages)
+        var seen = new HashSet<string>();
+        var page = request.Page ?? 1;
+        do
         {
-            if (JsonNode.Parse(message)?["result"] is not JsonObject result)
+            token.ThrowIfCancellationRequested();
+            var endpoint = url.Trim() + (url.Contains('?') ? "&" : "?") +
+                $"format=json&pageno={page}&q=" + Uri.EscapeDataString(request.Query);
+            if (request.Count is { } count) endpoint += $"&count={count - hits.Count}";
+            var raw = await http.SendAsync(new(HttpMethod.Get, endpoint), null, token).ConfigureAwait(false);
+            var root = JsonNode.Parse(raw);
+            var results = root as JsonArray ?? root?["results"] as JsonArray ?? root?["items"] as JsonArray
+                ?? throw new JsonException("Expected a JSON array or results/items");
+            var previous = hits.Count;
+            foreach (var item in results.OfType<JsonObject>())
             {
-                continue;
+                var link = item["url"]?.ToString() ?? item["link"]?.ToString() ?? "";
+                if (PublicUrl(link) && seen.Add(link))
+                    hits.Add(new(item["title"]?.ToString() ?? "", link, item["content"]?.ToString() ?? item["snippet"]?.ToString() ?? item["description"]?.ToString() ?? ""));
             }
 
-            if (result["isError"]?.GetValue<bool>() == true)
-            {
-                throw new JsonException("Search tool failed");
-            }
-
-            foreach (var part in (result["content"] as JsonArray ?? []).OfType<JsonObject>())
-            {
-                var text = part["text"]?.ToString().Replace("\r", "") ?? "";
-                foreach (var block in Regex.Split(text, @"(?m)^Title: ").Skip(1))
-                {
-                    var lines = block.Split('\n');
-                    var url = lines.FirstOrDefault(line => line.StartsWith("URL: ", StringComparison.Ordinal));
-                    if (url is not null)
-                    {
-                        var snippet = string.Join(" ", lines.Skip(2).Where(line => !line.StartsWith("Published:") &&
-                            !line.StartsWith("Author:") && line != "Highlights:")).Trim();
-                        hits.Add(new(lines[0], url[5..].Trim(), snippet));
-                    }
-                }
-            }
-        }
-
+            if (previous == hits.Count || page == int.MaxValue) break;
+            page++;
+        } while (request.Count is { } wanted && hits.Count < wanted);
         return hits;
     }
 }
