@@ -97,6 +97,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         AdvisorTools.AppendComparison(content, input.History);
         content.Add(new { type = "text", text = tools.FrameReview + "\nCurrent frame:" });
         content.Add(HistoryTools.Image(input.Jpeg));
+        tools.AppendRecentKeys(content, input.History, input.FrameId);
         var messages = new List<object>
         {
             new { role = "system", content = tools.CanSearch ? Instructions + "\n\n" +

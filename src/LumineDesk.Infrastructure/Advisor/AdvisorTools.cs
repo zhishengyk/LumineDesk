@@ -58,6 +58,22 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             .ToDictionary(pair => pair.Key, pair => new { lastExecutedFrameId = pair.Value });
     }
 
+    /// <summary>只列上次观察以来本步已经执行的键。最后执行帧可能是长按的末帧，是否回查按下前后的画面由助手选择。</summary>
+    internal void AppendRecentKeys(List<object> content, IAdvisorHistory? history, int current)
+    {
+        if (input.PreviousObservation is not { FrameId: > 0 } prior ||
+            history?.Index.LastExecutedKeyFrame is not { Count: > 0 } keys || prior.Run != history.Index.Run) return;
+        var from = Math.Max(prior.FrameId.Value, input.TaskStart?.FrameId ?? 1);
+        var recent = keys.Where(pair => pair.Value >= from && pair.Value < current).ToDictionary();
+        if (recent.Count == 0) return;
+        content.Add(new
+        {
+            type = "text",
+            text = "上轮至今已执行（按键→最后帧）" + JsonSerializer.Serialize(recent, Json) +
+                "。若当前画面提示的键已按过，先用 read_history(kind=interactions,key,count,afterSeconds) 查该键交互前后。已生效就接着做下一步。",
+        });
+    }
+
     /// <summary>显式提供观察起点和跨度，原图是否可查由 trackedTaskFrameId 单独表示。</summary>
     internal object? TaskStart(double at) => input.TaskStart is { } start
         ? new { start.FrameId, evidence = CompactNotes ? null : start.Evidence, elapsedSeconds = Math.Max(0, at - start.At) } : null;
@@ -213,7 +229,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             "items":{"type":"object","properties":{"sourceId":{"type":"integer","minimum":1},"quote":{"type":"string"}},
             "required":["sourceId","quote"],"additionalProperties":false}},
           "evidence":{"type":"string"},"plan":{"type":"string"},"outcome":{"type":"string"},
-          "nextRead":{"type":"array","items":{"type":"object"}},"nextObservationSeconds":{"type":"number","minimum":0}
+          "nextRead":{"type":"array","description":"Prefetch these read_history requests at the next observation. Each item uses the same parameters as read_history.","items":{"type":"object"}},"nextObservationSeconds":{"type":"number","minimum":0}
         },"required":["message"],"additionalProperties":false}}}
         """)!;
 
@@ -478,6 +494,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         AppendComparison(images, view.History);
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
         images.Add(HistoryTools.Image(view.Jpeg));
+        AppendRecentKeys(images, view.History, view.FrameId);
         return JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index }, Json);
     }
 

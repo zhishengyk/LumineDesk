@@ -141,23 +141,45 @@ internal static class ForumArticle
         return similar;
     }
 
-    /// <summary>仅当下一标题在同一层级递增时才确认图文边界。未编号段落仍按首个图组预览。</summary>
-    private static bool ConsecutiveHeadings(ReadOnlySpan<char> first, ReadOnlySpan<char> next)
+    /// <summary>读取一行标题的标记、上级编号和同级序号。空白行不参与判断。</summary>
+    private static Match Heading(ReadOnlySpan<char> part)
     {
         const string heading = @"\A(?<bullet>[·•]?)(?<parent>(?:[0-9]+[.．])*)(?<index>[0-9]+)(?:[、.．](?![0-9])|(?=\p{L}))";
-        // 只复制需要匹配的标题行，避免复制后续整篇攻略。
-        static Match Title(ReadOnlySpan<char> part)
+        var line = part.TrimStart();
+        var end = line.IndexOf('\n');
+        return Regex.Match((end < 0 ? line : line[..end]).ToString(), heading, RegexOptions.None, TimeSpan.FromSeconds(1));
+    }
+
+    /// <summary>多级标题中允许以 1 开始的连续子列表。只有找到明确相邻的同级标题才扩大原本的预览范围。</summary>
+    private static int? NextPeer(string text, int start, int boundary)
+    {
+        var first = Heading(text.AsSpan(start, boundary - start));
+        if (!first.Success || !int.TryParse(first.Groups["index"].Value, out var current)) return null;
+        var parent = first.Groups["parent"].Value;
+        var child = 0;
+        for (var offset = boundary + 1; offset < text.Length;)
         {
-            var line = part.TrimStart();
-            var end = line.IndexOf('\n');
-            return Regex.Match((end < 0 ? line : line[..end]).ToString(), heading, RegexOptions.None, TimeSpan.FromSeconds(1));
+            var end = text.IndexOf('\n', offset);
+            if (end < 0) end = text.Length;
+            var line = text.AsSpan(offset, end - offset).TrimStart();
+            if (!line.IsEmpty)
+            {
+                var next = Heading(line);
+                if (next.Success)
+                {
+                    if (!int.TryParse(next.Groups["index"].Value, out var n)) return null;
+                    if (next.Groups["parent"].Value == parent)
+                        return n > 0 && n - 1 == current && first.Groups["bullet"].Value == next.Groups["bullet"].Value
+                            ? offset : null;
+                    if (next.Groups["parent"].Length > 0 || next.Groups["bullet"].Length > 0 || n != child + 1)
+                        return null;
+                    child = n;
+                }
+                else if (parent.Length == 0) return null;
+            }
+            offset = end + 1;
         }
-        var left = Title(first);
-        var right = Title(next);
-        return left.Success && right.Success && left.Groups["bullet"].Value == right.Groups["bullet"].Value &&
-            left.Groups["parent"].Value == right.Groups["parent"].Value &&
-            int.TryParse(left.Groups["index"].Value, out var a) && int.TryParse(right.Groups["index"].Value, out var b) &&
-            b > 0 && a == b - 1;
+        return null;
     }
 
     /// <summary>返回命中小节及其编号边界。全文和配图仍可按需读取。</summary>
@@ -171,9 +193,11 @@ internal static class ForumArticle
         var next = Regex.Match(text[(hit + label.Length)..], @"\n[ \t]*(?:[·•]?\d+[、.．]|[·•]\d+(?=\p{L})|[（(][一二三四五六七八九十]+[）)]|\r?\n)",
             RegexOptions.None, TimeSpan.FromSeconds(1));
         var end = next.Success ? hit + label.Length + next.Index : text.Length;
-        // 插图末尾和下一标题开头可能各有一个换行，跨过空白后再确认下一行是否为连续编号。
-        if (next.Success)
-            numbered = ConsecutiveHeadings(text.AsSpan(start, end - start), text.AsSpan(end));
+        if (next.Success && NextPeer(text, start, end) is { } peer)
+        {
+            numbered = true;
+            end = peer;
+        }
         return text[start..end].Trim();
     }
 }

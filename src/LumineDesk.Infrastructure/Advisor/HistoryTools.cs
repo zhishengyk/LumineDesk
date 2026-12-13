@@ -61,9 +61,16 @@ internal sealed class HistoryTools(IAdvisorHistory history)
             page.Kind, page.NextBefore, page.Missing, page.Actions, page.Decisions, page.Observations, page.Interactions,
             frames = page.Frames?.Select(f => new { f.Id, f.At }),
         }, Json);
+        // 多次交互可以共用同一帧。图片只发送一次，每张图旁列出它对应的全部操作及先后关系。
+        var roles = page.Interactions?.SelectMany(row => new[]
+        {
+            (Id: row.BeforeFrameId, Text: $"操作 {row.ActionId} 按下 {row.Key} 前"),
+            (Id: row.AfterFrameId, Text: $"操作 {row.ActionId} 按下 {row.Key} 后"),
+        }).ToLookup(item => item.Id, item => item.Text);
         foreach (var f in frames)
         {
-            images.Add(new { type = "text", text = $"Historical frame id={f.Id}, not the current frame." });
+            var caption = roles is null ? "" : " " + string.Join("，", roles[f.Id]);
+            images.Add(new { type = "text", text = $"Historical frame id={f.Id}, not the current frame." + caption });
             images.Add(Image(f.Jpeg));
         }
         Reads++;

@@ -257,6 +257,34 @@ public sealed class CommunitySearchTests
         Assert.Equal(1, Assert.Single(tools.Finish(new()).Lookup!.Passages!).ImageReads![3]);
     }
 
+    /// <summary>段落内的单级子列表不会截断多级标题。未闭合、编号中断或跨章节时只留预览图。</summary>
+    [Theory]
+    [InlineData("2.7、", "2、", "2.8、", true)]
+    [InlineData("8.9、", "2、", "8.10、", true)]
+    [InlineData("2.7、", "2、", "2.9、", false)]
+    [InlineData("2.7、", "2、", "3.8、", false)]
+    [InlineData("2.7、", "4、", "2.8、", false)]
+    [InlineData("2.7、", "2、", "", false)]
+    [InlineData("7、", "2、", "8、", false)]
+    public void SubstepsStayInsideTheirNumberedParent(string start, string second, string next, bool expand)
+    {
+        var blocks = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = $"{start}修复钟楼\n总览\n" }, new { insert = new { image = "map" } },
+            new { insert = "\r\n操作流程\n1、查找指针\n" }, new { insert = new { image = "clock" } },
+            new { insert = $"\n{second}检查时间\n" }, new { insert = new { image = "hour" } },
+            new { insert = $"\n\r\n{next}离开街区\n" }, new { insert = new { image = "exit" } },
+        });
+        var post = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "66", subject = "城市", structured_content = blocks } });
+        var section = ForumArticle.Parse(post, "修复钟楼", (_, caption) =>
+            new GuideFigure(caption, _ => throw new InvalidOperationException()))!;
+        Assert.Equal(expand, section.Source.Snippet.Contains("检查时间"));
+        Assert.DoesNotContain("离开街区", section.Source.Snippet);
+        Assert.Equal(expand ? new[] { 1, 2, 3 } : [1], section.SectionFigures!.Keys);
+        Assert.Null(section.Following);
+    }
+
     /// <summary>连续的同级标题之间保留所有图组。跳号、章节变化和普通正文不能证明整个后文仍属本步。</summary>
     [Theory]
     [InlineData("7.", "8.", true)]

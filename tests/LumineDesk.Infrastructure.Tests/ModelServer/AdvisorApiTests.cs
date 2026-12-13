@@ -80,6 +80,37 @@ public sealed class AdvisorApiTests
         Assert.DoesNotContain("base64", body.ToJsonString());
         Assert.DoesNotContain("jpeg", body.ToJsonString());
         Assert.Equal(2, reply[2]!["content"]!.AsArray().Count(p => p!["type"]!.ToString() == "image_url"));
+        Assert.Contains("操作 20 按下 x 前", reply[2]!["content"]![0]!["text"]!.GetValue<string>());
+        Assert.Contains("操作 20 按下 x 后", reply[2]!["content"]![2]!["text"]!.GetValue<string>());
+    }
+
+    /// <summary>按上次观察和当前步骤两者中较新的起点展示输入，排除尚不可见的动作。回查时机和范围留给助手。</summary>
+    [Theory]
+    [InlineData("run", 45, 30, 74, true, true)]
+    [InlineData("run", 43, 46, 74, false, true)]
+    [InlineData("run", 45, 30, 73, true, false)]
+    [InlineData("run", 75, 30, 76, false, false)]
+    [InlineData("other", 45, 30, 74, false, false)]
+    public void RecentKeysAreOnlyASummaryOfVisibleInput(string run, int prior, int start, int frame,
+        bool onDelivery, bool later)
+    {
+        var history = new History();
+        var note = new ProgressNote("", "", "", "", "", "unknown", "watching", FrameId: prior, Run: run);
+        var tools = new AdvisorTools(_options, new("game", "goal", [1], history, PreviousObservation: note,
+            TaskStart: new(start, 1, "entry")));
+        var content = new List<object>();
+        tools.AppendRecentKeys(content, history, frame);
+        Assert.Empty(history.Calls);
+        if (!onDelivery && !later)
+        {
+            Assert.Empty(content);
+            return;
+        }
+        var caption = JsonSerializer.SerializeToNode(Assert.Single(content))!["text"]!.GetValue<string>();
+        Assert.DoesNotContain("previous", caption);
+        Assert.Equal(onDelivery, caption.Contains("\"onDelivery\":45"));
+        Assert.Equal(later, caption.Contains("\"later\":73"));
+        Assert.Contains("interactions", caption);
     }
 
     /// <summary>无调用时不传历史；模型自主选取多类记录，历史图片与当前图独立且不重复编码。</summary>

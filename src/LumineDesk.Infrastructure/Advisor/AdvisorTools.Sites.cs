@@ -61,7 +61,7 @@ internal sealed partial class AdvisorTools
                 ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
                 "\n以实际落点或界面变化核实进展，画面重叠不代表到达。" + figures +
-                "重复受阻可用 site_search 的 topic 查具体障碍，用 read_history(kind=interactions,key,count,afterSeconds) 对比操作前后，区分相似选项。";
+                "重复受阻可用 site_search 的 topic 查具体障碍。";
         }
     }
 
