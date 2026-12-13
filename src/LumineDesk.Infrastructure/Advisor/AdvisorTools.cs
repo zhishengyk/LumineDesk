@@ -7,7 +7,7 @@ namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>一次观察持有一套授权接口，搜索结果编号只在该轮内有效。</summary>
 internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null,
-    GuideLibrary? library = null)
+    GuideLibrary? library = null, IGuideImageEncoder? guideEncoder = null)
 {
     /// <summary>从查询贯穿到推理回执的单轮编号。</summary>
     private readonly string _turn = Guid.NewGuid().ToString("N");
@@ -743,16 +743,19 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     }
 
     /// <summary>使用页面给出的读取能力。公开配图单独标注，随后仍附刷新过的游戏画面。</summary>
-    private async Task<string> ReadFigureAsync(int sourceId, int imageId, bool remember, List<object> images, CancellationToken token)
+    private async Task<string> ReadFigureAsync(int sourceId, int imageId, bool remember, List<object> images,
+        CancellationToken token, bool original = true)
     {
         if (!_figures.TryGetValue(sourceId, out var page) || imageId < 1 || imageId > page.Length)
             return "Choose an imageId listed by web_fetch for this sourceId.";
         _webCalls++;
-        var image = await page[imageId - 1].Read(token).ConfigureAwait(false);
+        var source = await page[imageId - 1].Read(token).ConfigureAwait(false);
+        var image = await PrepareImageAsync(source, original, token).ConfigureAwait(false);
         if (remember) _reference = new(_sources[sourceId - 1].Title, page[imageId - 1].Caption, image);
         images.Add(GuideLabel($"sourceId {sourceId}", imageId, page[imageId - 1].Caption));
         images.Add(PublicImage(image));
-        Log("image_read", new { call = _webCalls, sourceId, imageId, image.MediaType, bytes = image.Content.Length, remember });
+        Log("image_read", new { call = _webCalls, sourceId, imageId, image.MediaType, bytes = image.Content.Length,
+            originalBytes = source.Content.Length, remember });
         return JsonSerializer.Serialize(new { sourceId, imageId, attached = true, remember }, Json);
     }
 

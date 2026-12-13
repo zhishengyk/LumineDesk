@@ -120,6 +120,7 @@ internal sealed partial class AdvisorTools
           "sourceId":{"type":"integer","minimum":1},"sectionId":{"type":"integer","minimum":1},"find":{"type":"string"},
           "offset":{"type":"integer","minimum":0},"maxCharacters":{"type":"integer","minimum":1},
           "imageId":{"type":"integer","minimum":1},
+          "original":{"type":"boolean","description":"Request the original image if guide details are unclear. Large PNGs may otherwise use full-resolution JPEG."},
           "timeoutSeconds":{"type":"number","minimum":0,"description":"Optional time budget for this read. Default 8 seconds. Use 0 for the normal HTTP timeout."}
         },"additionalProperties":false}}}
         """)!;
@@ -223,9 +224,19 @@ internal sealed partial class AdvisorTools
         }
     }
 
+    /// <summary>原图请求和未注入编码器时跳过转换。调用方在计数、附图前核对阅读仍在进行。</summary>
+    private async Task<GuideImage> PrepareImageAsync(GuideImage source, bool original, CancellationToken token)
+    {
+        var image = original || guideEncoder is null ? source :
+            await guideEncoder.EncodeAsync(source, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return image;
+    }
+
     /// <summary>先检查来源再取得正文或图片，未找到匹配词与请求失败分别回报。</summary>
     private async Task<string> ReadSiteContentAsync(JsonObject args, List<object> images, CancellationToken token)
     {
+        var original = args["original"]?.GetValue<bool>() ?? false;
         if (args["sectionId"] is { } section)
         {
             var slot = section.GetValue<int>();
@@ -246,7 +257,8 @@ internal sealed partial class AdvisorTools
             var selected = current.Figures?.GetValueOrDefault(figure) ?? current.Following?.Figures?.GetValueOrDefault(figure);
             if (selected is null) return "Use a listed imageId from this section.";
             _webCalls++;
-            var photo = await selected.Read(token).ConfigureAwait(false);
+            var source = await selected.Read(token).ConfigureAwait(false);
+            var photo = await PrepareImageAsync(source, original, token).ConfigureAwait(false);
             var updated = passages.ToArray();
             var counts = current.ImageReads is { } prior ? new Dictionary<int, int>(prior) : [];
             counts[figure] = counts.GetValueOrDefault(figure) + 1;
@@ -256,7 +268,7 @@ internal sealed partial class AdvisorTools
             images.Add(GuideLabel($"sectionId {slot}", figure, selected.Caption));
             images.Add(PublicImage(photo));
             Log("image_read", new { call = _webCalls, sectionId = slot, imageId = figure, photo.MediaType,
-                bytes = photo.Content.Length, remember = false });
+                bytes = photo.Content.Length, originalBytes = source.Content.Length, remember = false });
             return JsonSerializer.Serialize(new { sectionId = slot, imageId = figure, attached = true }, Json);
         }
         var id = args["sourceId"]?.GetValue<int>() ?? 0;
@@ -272,7 +284,7 @@ internal sealed partial class AdvisorTools
         {
             var index = picture.GetValue<int>();
             if (index < 1 || index > document.Figures.Length) return "Select a listed site_read imageId.";
-            return await ReadFigureAsync(id, index, false, images, token).ConfigureAwait(false);
+            return await ReadFigureAsync(id, index, false, images, token, original).ConfigureAwait(false);
         }
         var body = document.Body;
         var phrase = args["find"]?.GetValue<string>()?.Trim();

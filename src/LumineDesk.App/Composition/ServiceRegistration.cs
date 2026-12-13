@@ -15,6 +15,7 @@ using LumineDesk.Infrastructure.ModelServer;
 using LumineDesk.Infrastructure.Storage;
 using LumineDesk.Platform.Windows;
 using LumineDesk.Platform.Windows.Guard;
+using LumineDesk.Platform.Windows.Imaging;
 using LumineDesk.Platform.Windows.Security;
 using LumineDesk.Platform.Windows.Window;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,6 +45,7 @@ public static class ServiceRegistration
         services.AddSingleton<IPromptRepository>(new PromptRepository(paths.BuiltInPrompts, paths.UserPrompts));
         services.AddSingleton<IModelServerFactory, ModelServerFactory>();
         services.AddSingleton<AdvisorHttp>();
+        services.AddSingleton<IGuideImageEncoder, GuideImageEncoder>();
         services.AddSingleton(new AdvisorTrace(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Tools")));
         services.AddSingleton(new GuideLibrary(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Guides")));
         services.AddSingleton<IAdvisorModel, AdvisorModel>();

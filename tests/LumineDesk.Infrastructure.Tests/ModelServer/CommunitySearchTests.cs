@@ -10,6 +10,64 @@ namespace LumineDesk.Infrastructure.Tests.ModelServer;
 /// <summary>在本地模拟公开站点和助手模型，覆盖联查、独立失败和按编号阅读。</summary>
 public sealed class CommunitySearchTests
 {
+    /// <summary>只替换媒体类型和固定字节，用于验证原图选项和日志，不涉及实际平台编码器。</summary>
+    private sealed class ImageEncoder : IGuideImageEncoder
+    {
+        /// <summary>统计经过转换的图片总数。</summary>
+        public int Calls { get; private set; }
+
+        /// <inheritdoc />
+        public Task<GuideImage> EncodeAsync(GuideImage image, CancellationToken token)
+        {
+            Calls++;
+            return Task.FromResult(new GuideImage("image/jpeg", [1, 2, 3]));
+        }
+    }
+
+    /// <summary>小节和文章都应默认转换，显式请求原图时取回原始媒体，并记录传输字节数。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SitesOfferOriginalOrCompressedImages(bool section)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            byte[] bytes = [137, 80, 78, 71, 13, 10, 26, 10];
+            var handler = Responses().Json("/upload/a.jpg", "", configure: r =>
+            {
+                r.Content = new ByteArrayContent(bytes);
+                r.Content.Headers.ContentType = new("image/png");
+            });
+            var figures = new Dictionary<int, GuideFigure>
+            {
+                [1] = new("first", _ => Task.FromResult(new GuideImage("image/png", bytes))),
+            };
+            using var http = new AdvisorHttp(handler);
+            var encoder = new ImageEncoder();
+            var input = new AdvisorInput("demo", "goal", [7], Search: new GuideSearch(http), TrackedTask: "Hall",
+                LastStepSearch: new("Guide", "Hall", 1, 1, false, Passages: [new("Guide", "Hall", true, figures)]));
+            var tools = new AdvisorTools(_settings, input, new AdvisorTrace(folder.FullName), guideEncoder: encoder);
+            if (!section)
+                await tools.RespondAsync(Tool("site_search", new { stepText = "查看石门", count = 1 }), [], default);
+            var args = new JsonObject { [section ? "sectionId" : "sourceId"] = 1, ["imageId"] = 1 };
+            var messages = new List<object>();
+            await tools.RespondAsync(Tool("site_read", args), messages, default);
+            Assert.Contains("data:image/jpeg;base64,AQID", JsonSerializer.Serialize(messages));
+            Assert.Equal(1, encoder.Calls);
+            messages.Clear();
+            args["original"] = true;
+            await tools.RespondAsync(Tool("site_read", args), messages, default);
+            Assert.Contains("data:image/png;base64,iVBORw0KGgo=", JsonSerializer.Serialize(messages));
+            Assert.Equal(1, encoder.Calls);
+            var log = File.ReadAllText(Assert.Single(folder.GetFiles()).FullName);
+            Assert.Contains("\"originalBytes\":8", log);
+            Assert.Contains("\"bytes\":3", log);
+            Assert.DoesNotContain("iVBORw0KGgo", log);
+        }
+        finally { folder.Delete(true); }
+    }
+
     /// <summary>模拟已看到小节的下一轮，读图与多次刷新交错时应保留本帧的编号和计数。</summary>
     [Fact]
     public async Task UnavailableSiteKeepsTheSameStepWithoutClaimingNewHits()

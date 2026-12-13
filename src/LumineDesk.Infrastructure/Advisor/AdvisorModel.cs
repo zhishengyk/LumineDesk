@@ -6,7 +6,8 @@ using LumineDesk.Core.Ports;
 namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>单帧多模态判断，使用独立对话。指令只发送给观察模型。</summary>
-public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, GuideLibrary? library = null) : IAdvisorModel
+public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, GuideLibrary? library = null,
+    IGuideImageEncoder? guideEncoder = null) : IAdvisorModel
 {
     /// <summary>内置红蓝两色测试图，连接测试不捕获任何窗口。</summary>
     private const string ProbeImage = "iVBORw0KGgoAAAANSUhEUgAAAMAAAACACAYAAABdhGZrAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAJdSURBVHhe7cihAcBADMSw7L/0d4AzdomBiO7dvfwHKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKAi+gC2ZEsyJW8j1gAAAABJRU5ErkJggg==";
@@ -60,7 +61,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
     {
         if (input.AllowReferenceUpdates && trace is not null)
             input = input with { SessionReference = trace.Reference(input) };
-        var tools = new AdvisorTools(options, input, trace, library);
+        var tools = new AdvisorTools(options, input, trace, library, guideEncoder);
         try
         {
             return await ObserveAsync(options, input, tools, token).ConfigureAwait(false);
