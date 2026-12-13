@@ -18,6 +18,9 @@ public sealed class SupervisorSettings
     /// <summary>允许发送公开的任务检索词。</summary>
     public bool SearchEnabled { get; set; }
 
+    /// <summary>允许模型明确请求一段无输入时间，默认关闭。</summary>
+    public bool AllowTimedWait { get; set; }
+
     /// <summary>默认使用模型原生搜索，失败时转入本机 FreeResearch。</summary>
     public SearchProvider Provider { get; set; }
 

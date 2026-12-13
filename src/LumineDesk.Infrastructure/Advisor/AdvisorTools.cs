@@ -71,6 +71,16 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         "parameters":{"type":"object","properties":{},"additionalProperties":false}}}
         """)!;
 
+    /// <summary>只在用户显式允许时公开。与安排下次观察的时间分开。</summary>
+    private static readonly JsonNode TimedWait = JsonNode.Parse("""
+        {"type":"function","function":{"name":"wait_in_game",
+        "description":"Call alone to keep the game idle for a chosen duration while observations continue. Check waitRemainingSeconds. Zero or a new hint resumes play. Use only when standing still helps. nextObservationSeconds alone never stops movement.",
+        "parameters":{"type":"object","properties":{
+          "seconds":{"type":"number","minimum":0},"reason":{"type":"string","minLength":1},
+          "nextObservationSeconds":{"type":"number","minimum":0}
+        },"required":["seconds","reason"],"additionalProperties":false}}}
+        """)!;
+
     /// <summary>显式提交模型自己编写的游戏内消息，结束本轮观察。</summary>
     private static readonly JsonNode Send = JsonNode.Parse("""
         {"type":"function","function":{"name":"send_to_lumine",
@@ -105,6 +115,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             yield return Search;
             if (settings.Provider != SearchProvider.Custom) yield return Fetch;
         }
+        if (settings.Enabled && settings.AllowTimedWait && input.CanAppend) yield return TimedWait;
         yield return Send;
     }
 
@@ -112,7 +123,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     public void Prefetch(List<object> content)
     {
         Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
-            decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId });
+            decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
+            input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
 
@@ -157,6 +169,20 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             update, _turn, citations);
     }
 
+    /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
+    private Assessment RequestWait(JsonObject args)
+    {
+        var seconds = args["seconds"]?.GetValue<double>() ?? -1;
+        var reason = args["reason"]?.GetValue<string>()?.Trim();
+        var next = args["nextObservationSeconds"]?.GetValue<double>();
+        if (!double.IsFinite(seconds) || seconds < 0 || string.IsNullOrWhiteSpace(reason) ||
+            next is < 0 || (next.HasValue && !double.IsFinite(next.Value))) throw new ArgumentException("Invalid wait");
+        Log("wait_requested", new { seconds, nextObservationSeconds = next });
+        return new("waiting", input.TrackedTask, "", reason, "", "", "unknown",
+            ReadCount: _priorReads + (_history?.Reads ?? 0), Replan: false, Sources: _sources.ToArray(),
+            SearchCount: _webCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds);
+    }
+
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>
     public async Task<Assessment?> RespondAsync(JsonArray calls, List<object> messages, CancellationToken token)
     {
@@ -180,7 +206,12 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
             try
             {
                 var args = JsonNode.Parse(call.function.arguments) as JsonObject ?? throw new JsonException();
-                if (call.function.name == "send_to_lumine")
+                if (call.function.name == "wait_in_game")
+                {
+                    if (requests.Length == 1) return RequestWait(args);
+                    content = "Not scheduled. Review the results and call wait_in_game separately if needed.";
+                }
+                else if (call.function.name == "send_to_lumine")
                 {
                     if (requests.Length == 1) return Finish(args, true);
                     content = "Not sent. Review the tool results and call send_to_lumine separately if desired.";

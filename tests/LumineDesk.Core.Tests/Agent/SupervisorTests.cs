@@ -3,6 +3,7 @@ using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
 using LumineDesk.Core.Protocol;
 using LumineDesk.Core.Telemetry;
+using LumineDesk.Core.Tests.Fakes;
 
 namespace LumineDesk.Core.Tests.Agent;
 
@@ -105,6 +106,121 @@ public sealed class SupervisorTests
             worker.Stop();
             await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
         }
+    }
+
+    /// <summary>等待中仍采集并释放模型按键。到期、接管与撤权都能恢复请求，不会把计时当作纠偏回执。</summary>
+    [Theory]
+    [InlineData("expired")]
+    [InlineData("takeover")]
+    [InlineData("disable")]
+    public async Task TimedWaitKeepsObservingAndResumes(string end)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "", WaitSeconds = 65, NextObservationSeconds = 4 } };
+        fake.Options.AllowTimedWait = true;
+        using var session = new SupervisorSession(fake.Context(true), fake.Options);
+        using var stop = new StopSignal();
+        var server = new FakeModelServer();
+        var encoder = new FakeEncoder();
+        var step = new InferenceStep(server, encoder, fake, FrameSize.Parse("1280x720"), stop, session);
+        session.OnStatus(new(AgentState.Running));
+        session.Observe(fake, encoder, [1], 0);
+        await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+        var idle = await step.RunAsync(fake, "goal", "system", 1);
+        Assert.Equal("advisor_wait", idle.Record["inference_status"]!.GetValue<string>());
+        Assert.Equal(65, session.Status.WaitRemainingSeconds);
+        Assert.NotEmpty(idle.Action);
+        Assert.All(idle.Action, action => Assert.Equal(ActionSlice.Empty, action));
+        fake.Now = 64;
+        await step.RunAsync(fake, "goal", "system", 2);
+        Assert.Equal(2, encoder.Encoded);
+        Assert.Empty(server.Requests);
+        Assert.Equal(0, session.Status.Delivered);
+        if (end == "expired") fake.Now = 65;
+        if (end == "disable")
+        {
+            fake.Options.AllowTimedWait = false;
+            session.Configure(fake.Options);
+        }
+        if (end == "takeover")
+        {
+            session.OnStatus(new(AgentState.UserTakeover));
+            session.OnStatus(new(AgentState.Running));
+        }
+        Assert.Equal(0, session.WaitRemainingSeconds);
+        await step.RunAsync(fake, "goal", "system", 3);
+        Assert.Single(server.Requests);
+    }
+
+    /// <summary>助手在等待中仍可复核并用新建议或零秒恢复，权限关闭或场景变化不会激活等待。</summary>
+    [Theory]
+    [InlineData("resume")]
+    [InlineData("hint")]
+    [InlineData("scene")]
+    [InlineData("permission")]
+    public async Task WaitIsBoundToSceneAndCanBeEndedEarly(string mode)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "", WaitSeconds = 40, NextObservationSeconds = 0 } };
+        fake.Options.AllowTimedWait = mode != "permission";
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            Assert.Null(worker.Offer([2], [mode == "scene" ? 255 : 0], 2));
+            if (mode is "scene" or "permission")
+            {
+                Assert.Equal(0, worker.WaitRemainingSeconds);
+                return;
+            }
+            fake.Now = 8;
+            fake.Answer = mode == "hint" ? Stuck : Stuck with { Hint = "", WaitSeconds = 0 };
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [0], 3);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 2);
+            Assert.Equal(32, fake.LastInput!.WaitRemainingSeconds);
+            var hint = worker.Offer([4], [0], 4);
+            Assert.Equal(mode == "hint", hint is not null);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>真实调度器走完等待与恢复，观察编号连续，等待帧不会消耗用户设置的推理次数。</summary>
+    [Fact]
+    public async Task IdleBatchesKeepFrameNumbersAndPreserveRequestBudget()
+    {
+        using var env = new TestEnvironment();
+        var fake = new Replay { Answer = Stuck with { Hint = "", WaitSeconds = 0.3, NextObservationSeconds = 3 } };
+        fake.Options.AllowTimedWait = true;
+        using var session = new SupervisorSession(fake.Context(true) with { Clock = env.Clock }, fake.Options);
+        var log = new MemoryRunLog();
+        var model = new FakeModelServer();
+        var inference = new InferenceStep(model, env.Encoder, env.Clock, FrameSize.Parse("1280x720"), env.Stop, session);
+        var options = new AgentLoopOptions
+        {
+            Instruction = "goal", SystemPrompt = "system", MaxSteps = 2, HandoffReleaseKeys = new HashSet<string> { "w" },
+        };
+        var loop = new AgentLoop(options, env.Game, model, inference, log, new FakeTakeover(), env.Clock, env.Monitor,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        env.Frames.Brightness = _ => 0;
+        session.OnStatus(new(AgentState.Running));
+        session.Observe(fake, env.Encoder, [1]);
+        await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+        fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 3 };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var registration = timeout.Token.Register(env.Stop.Set);
+        loop.Run();
+        Assert.Equal(2, model.Requests.Count);
+        var entries = log.Records.ToArray();
+        Assert.True(entries.Length > 2);
+        Assert.Equal(Enumerable.Range(1, entries.Length), entries.Select(item => item.Step));
+        Assert.Equal("advisor_wait", entries[0].Record.GetString("inference_status"));
+        Assert.Equal("completed", entries[^1].Record.GetString("inference_status"));
+        Assert.Empty(env.Game.ActiveKeys);
     }
 
     /// <summary>未启用不读记忆、不计算签名。阻塞中的模型不会阻止新帧，接管或关闭后迟到结果无效。</summary>

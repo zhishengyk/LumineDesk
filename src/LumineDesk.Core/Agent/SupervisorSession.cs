@@ -10,7 +10,7 @@ namespace LumineDesk.Core.Agent;
 public sealed record SupervisorStatus(string Phase, bool ObserveOnly = false, string Objective = "",
     string Evidence = "", string Plan = "", string Hint = "", string Outcome = "",
     string Search = "", GuideSource[]? Sources = null, int Delivered = 0, bool MemoryError = false, int ReadCount = 0,
-    int SearchCount = 0, string Goal = "", string TrackedTask = "");
+    int SearchCount = 0, string Goal = "", string TrackedTask = "", double WaitRemainingSeconds = 0);
 
 /// <summary>每次游戏会话独立的助手。停用、接管与上下文重置都丢掉整个旧工作者。</summary>
 public sealed class SupervisorSession : IAgentMonitor, IDisposable
@@ -83,7 +83,7 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         _worker = null;
         if (old is not null)
         {
-            _last = old.Status with { Phase = "idle" };
+            _last = old.Status with { Phase = "idle", WaitRemainingSeconds = 0 };
         }
 
         old?.Stop();
@@ -112,6 +112,9 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
             return null;
         }
     }
+
+    /// <summary>仅当前工作者可以临时让实时模型保持无输入。</summary>
+    internal double WaitRemainingSeconds => _worker?.WaitRemainingSeconds ?? 0;
 
     /// <summary>只有相应模型请求成功返回才记为已送达。</summary>
     internal void Acknowledge(AdvisorHint hint) => _worker?.Acknowledge(hint);

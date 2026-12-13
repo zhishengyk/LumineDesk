@@ -87,6 +87,8 @@ public sealed class AgentLoop
         var records = new Queue<JsonObject>();
         var observations = new Dictionary<int, JsonObject>();
         var requests = 0;
+        // 无输入等待继续产生观察编号，独立于实时模型实际请求的额度。
+        var observationsCount = 0;
         var invalidActions = 0;
         JsonObject? recoveryRecord = null;
         var retry = new RetryBackoff(_clock);
@@ -123,7 +125,7 @@ public sealed class AgentLoop
             var observation = metadata.ToJson();
             observation["request_queued_at_unix"] = _clock.UnixNow;
             observation["instruction"] = instruction;
-            var index = requests;
+            var index = observationsCount++;
             observations[index] = observation;
             var currentInstruction = instruction;
             requests++;
@@ -179,7 +181,11 @@ public sealed class AgentLoop
                 record.Merge(metadata);
             }
 
-            if (latency is not null && result.Action.Count > 0 && !result.HasError)
+            if (record.GetString("inference_status") == "advisor_wait")
+            {
+                requests--;
+            }
+            else if (latency is not null && result.Action.Count > 0 && !result.HasError)
             {
                 latency.Observe((record.GetDouble("inference_latency_ms") ?? 0.0) / 1000,
                     record.GetBool("reasoning_emitted"));
@@ -480,7 +486,7 @@ public sealed class AgentLoop
                 else if (pending is not null)
                 {
                     // 被中断的 HTTP 等待仍是一个已请求的步骤：保留它的序号和已知时刻，不编造回复。
-                    var index = requests - 1;
+                    var index = observationsCount - 1;
                     observations.Remove(index, out var metadata);
                     records.Enqueue(InferenceStep.CancelledRecord(_model, _clock, index, metadata ?? new JsonObject(),
                         cancelled: !pending.Started));

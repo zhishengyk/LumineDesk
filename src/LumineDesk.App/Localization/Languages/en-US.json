@@ -3,6 +3,8 @@
   "name": "English",
   "strings": {
     "supervisor": {
+      "timedWait": "Allow timed waits while the assistant observes",
+      "timeLeft": "Seconds left in wait ",
       "title": "Task assistant",
       "enable": "Enable task assistant",
       "description": "Shares the current game frame and goal with your chosen model. It can request past frames, Lumine2 decisions, action slices and notes. Notes are saved locally. Re-enable after editing a live connection.",

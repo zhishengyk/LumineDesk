@@ -127,6 +127,11 @@
                         </DockPanel>
                         <Separator Margin="0,12" />
                         <StackPanel IsEnabled="{Binding Enabled}">
+                            <DockPanel Margin="0,0,0,6">
+                                <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding AllowTimedWait}"
+                                                 AutomationProperties.Name="{l:Tr supervisor.timedWait}" />
+                                <TextBlock Style="{StaticResource RowTitle}" Text="{l:Tr supervisor.timedWait}" />
+                            </DockPanel>
                             <DockPanel>
                                 <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding SearchEnabled}"
                                                  AutomationProperties.Name="{l:Tr supervisor.search}" />

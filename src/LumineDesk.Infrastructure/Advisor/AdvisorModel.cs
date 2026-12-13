@@ -26,7 +26,8 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
     /// <summary>只向已启用搜索的助手说明检索和引用。</summary>
     private const string SearchInstructions = """
         Prioritize web_search for new or stalled tasks. 用游戏名和步骤原文检索，stepText 用于核对原文。
-        结果不符就去掉推测的任务名换词再查。只引用实际采用的资料，填写 sourceIds 和 sourceEvidence（sourceId、quote）。
+        不符就去掉推测的任务名重查。定位困难可用 web_fetch 的 imageId 对照攻略图。可选方法不作前置。
+        引用所用资料时填 sourceIds 和 sourceEvidence（sourceId、quote）。
         """;
 
     /// <inheritdoc />
@@ -68,7 +69,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
         var text = JsonSerializer.Serialize(new
         {
             input.Game, input.Goal, input.TrackedTask, input.FrameId, input.At, input.CanAppend, input.CanReplan,
-            input.Prerequisite, input.NewDecisions, input.PreviousObservation, input.LastDelivery,
+            input.Prerequisite, input.NewDecisions, input.PreviousObservation, input.LastDelivery, input.WaitRemainingSeconds,
             history = input.History?.Index,
             searchProvider = tools.CanSearch ? options.Provider.ToString() : null,
         }, AdvisorTools.Json);

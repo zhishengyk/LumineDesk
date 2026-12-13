@@ -11,7 +11,7 @@ internal sealed class SupervisorWorker
     private sealed record Sample(byte[] Jpeg, int[] Signature, double Time, int Id, double At);
 
     /// <summary>只允许消费一次，记录画面前提和后续验证目标。</summary>
-    private sealed record Ticket(AdvisorHint Hint, Sample Frame, string Objective, string Expected)
+    private sealed record Ticket(AdvisorHint Hint, Sample Frame, string Objective, string Expected, double? WaitSeconds = null)
     {
         /// <summary>由领取线程告知画面校验结果，空值表示通过。模型服务回执另行确认。</summary>
         internal TaskCompletionSource<string?> SceneCheck { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -78,7 +78,17 @@ internal sealed class SupervisorWorker
     internal Task Completion { get; }
 
     /// <summary>返回最近完成的观察结果。</summary>
-    internal SupervisorStatus Status => _status with { Delivered = Volatile.Read(ref _delivered) };
+    internal SupervisorStatus Status => _status with
+    {
+        Delivered = Volatile.Read(ref _delivered), WaitRemainingSeconds = WaitRemainingSeconds,
+    };
+
+    /// <summary>仅在建议通过场景校验后写入。使用单调时间，不受系统时间校正影响。</summary>
+    private double _waitUntil = double.NegativeInfinity;
+
+    /// <summary>工作者取消或计时到期后，下一帧立即回到正常推理。</summary>
+    internal double WaitRemainingSeconds => _stop.IsCancellationRequested ? 0 :
+        Math.Max(0, Volatile.Read(ref _waitUntil) - _context.Clock.Now);
 
     /// <summary>异步取消，不在主线程运行 HTTP 的取消回调。</summary>
     internal void Stop()
@@ -121,6 +131,13 @@ internal sealed class SupervisorWorker
             return null;
         }
 
+        if (ticket.WaitSeconds is { } seconds)
+        {
+            Volatile.Write(ref _waitUntil, _context.Clock.Now + seconds);
+            ticket.SceneCheck.TrySetResult(null);
+            return null;
+        }
+        Volatile.Write(ref _waitUntil, double.NegativeInfinity);
         Interlocked.Exchange(ref _inflight, ticket);
         ticket.SceneCheck.TrySetResult(null);
         return ticket.Hint;
@@ -158,6 +175,8 @@ internal sealed class SupervisorWorker
                     var next = await AnalyzeAsync(frame, history, token);
                     if (next is >= 0 && next.Value < TimeSpan.MaxValue.TotalSeconds)
                         delay = TimeSpan.FromSeconds(next.Value);
+                    var remaining = WaitRemainingSeconds;
+                    if (remaining > 0 && remaining < delay.TotalSeconds) delay = TimeSpan.FromSeconds(remaining);
                     failures = 0;
                 }
                 catch (Exception) when (!token.IsCancellationRequested)
@@ -210,7 +229,7 @@ internal sealed class SupervisorWorker
             _context.CanAppend, _context.CanReplan, History.Track(null, token), History.Prerequisite,
             History.Unread(snapshot),
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
-            history.FindLast(n => n.Run == History.Run && n.State == "attempt"));
+            history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count);
@@ -218,10 +237,12 @@ internal sealed class SupervisorWorker
         var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";
         Interlocked.Exchange(ref _pending, null);
         Ticket? ticket = null;
-        if (_context.CanAppend && !string.IsNullOrWhiteSpace(result.Hint))
+        var wait = _settings.AllowTimedWait && result.WaitSeconds is >= 0 and < double.PositiveInfinity
+            ? result.WaitSeconds : null;
+        if (_context.CanAppend && (wait is not null || !string.IsNullOrWhiteSpace(result.Hint)))
         {
             var hint = new AdvisorHint(result.Hint, _context.CanReplan && result.Replan, result.TurnId);
-            ticket = new Ticket(hint, frame, result.Objective, result.Expected);
+            ticket = new Ticket(hint, frame, result.Objective, result.Expected, wait);
             Interlocked.Exchange(ref _pending, ticket);
         }
 

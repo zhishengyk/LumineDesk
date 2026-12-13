@@ -287,6 +287,31 @@ public sealed class GuideToolTests
         Assert.Contains("source-page-text", messages.Last()!["content"]!.ToString());
     }
 
+    /// <summary>普通 JSON 和只读模式均不能发起定时等待。必须由有授权的单独工具调用提交。</summary>
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    public async Task OnlyExplicitOptedInToolCallsCanWait(bool allow, bool append, bool submit)
+    {
+        _settings.AllowTimedWait = allow;
+        var reply = submit ? Call("wait_in_game", new { seconds = 88.5, reason = "Observe", nextObservationSeconds = 7 }) :
+            """{"choices":[{"message":{"content":"{\"state\":\"waiting\",\"waitSeconds\":88.5,\"seconds\":88.5,\"nextObservationSeconds\":7}"}}]}""";
+        var handler = new StubHandler().Json("/v1/chat/completions", reply);
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "goal", [1], CanAppend: append, WaitRemainingSeconds: 2);
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        Assert.Equal(submit ? (double?)88.5 : null, result.WaitSeconds);
+        Assert.Equal(7, result.NextObservationSeconds);
+        Assert.Empty(result.Hint);
+        var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        Assert.Equal(allow && append, request["tools"]!.AsArray().Any(t =>
+            t!["function"]!["name"]!.GetValue<string>() == "wait_in_game"));
+        var data = JsonNode.Parse(request["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal(2, data["waitRemainingSeconds"]!.GetValue<double>());
+    }
+
     /// <summary>模拟检索期间短暂出现的前置提示。</summary>
     private sealed class BriefNotice : IAdvisorHistory
     {

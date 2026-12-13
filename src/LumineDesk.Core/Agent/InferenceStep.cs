@@ -86,6 +86,20 @@ public sealed class InferenceStep
                 record["frame_encode_ms"] = encoded.EncodeMs;
             }
 
+            // 等待期间仍完成本帧采集与观察。沿用中性批次释放按键，不向模型发送伪造的决策历史。
+            if (hint is null && _supervisor?.WaitRemainingSeconds is > 0 and var remaining)
+            {
+                var idle = ActionProtocol.EmptyBatch();
+                record["inference_finished_monotonic"] = _clock.Now;
+                record["inference_finished_at_unix"] = _clock.UnixNow;
+                record["inference_status"] = "advisor_wait";
+                record["advisor_wait_remaining_seconds"] = remaining;
+                record["action_string"] = ActionSlice.ToJson(idle);
+                record["thought"] = "";
+                record["reasoning_emitted"] = false;
+                return new("", idle, record);
+            }
+
             // 2. 请求模型。无论成败都在本线程记录收到响应的时刻和传输耗时。
             phase = "request";
             record["request_started_at_unix"] = _clock.UnixNow;
