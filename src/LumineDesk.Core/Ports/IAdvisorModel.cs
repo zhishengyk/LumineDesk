@@ -54,9 +54,10 @@ public sealed record TaskOrigin(int FrameId, double At, string Evidence, string?
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);
 
-/// <summary>模型主动更新的画面和同一时刻的历史目录。取图等待只报告本轮尚余秒数。</summary>
+/// <summary>刷新时的画面和历史目录。区分单次取图等待、实际输入等待和本轮已用时，单位为秒。</summary>
 public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHistory History,
-    EarlierView? ClosestEarlierView = null, double? HoldRemainingSeconds = null);
+    EarlierView? ClosestEarlierView = null, double? HoldRemainingSeconds = null,
+    double WaitRemainingSeconds = 0, double ReviewElapsedSeconds = 0);
 
 /// <summary>视觉模型判断的当前阶段、证据、下一步和可验证的结果。</summary>
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,

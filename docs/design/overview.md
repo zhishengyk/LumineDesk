@@ -66,6 +66,8 @@ read_history 的 observations 支持按 find 和 outcome 查询已加载的同�
 
 允许定时等待时，助手可在 send_to_lumine 中显式指定 nextObservationSeconds 和 reviewHoldSeconds。收到回执后先让游戏运行指定时间，再释放输入以便复查。助手能看到上次完整观察的实际耗时 previousReviewSeconds，自行决定是否暂停和等待上限。复查返回、报错或达到上限时恢复，后续明确发出的新等待独立计时。两项缺一、场景校验失败或无成功回执均不触发。普通定时等待仍按指定时长执行。
 
+允许助手复查时，主动及工具自动刷新都在新图旁标明本轮已用时间 reviewElapsedSeconds 和当前实际暂停输入的剩余时间 waitRemainingSeconds。后者合并已生效的普通等待、复查及取图等待，未暂停或已到期为零。holdRemainingSeconds 仍只表示取图等待。所有时间按同一工作者的单调时钟计算，刷新本身不启动或延长暂停。
+
 具备建议交接能力且已启用定时等待时，助手需要核实短暂界面可显式调用 current_frame(holdSeconds)。从这次请求起暂时释放输入，取下一张实际画面并更新交接依据，游戏和采集继续。时长由助手指定，零秒只解除本轮取图等待。助手结束本轮、交接、出错、到期或接管均释放这项等待，不覆盖独立定时等待。未指定时按原方式刷新，不启动或延长等待。检索、历史图片引发的自动刷新也不申请等待。最终建议仍需通过场景校验。只观察和关闭等待的配置不提供此参数。
 
 Auto 和 FreeResearch 下助手可用 list_search_engines 查看已安装插件的网页引擎目录与配置要求。web_search 显式传 engines 时只请求指定的已配置引擎，插件合并去重，其他来源和旧记录不混入结果。普通查询沿用 Auto 优先级，进入 FreeResearch 后按需尝试插件提供的免密钥引擎，优先 Parallel、Keenable 和 Firecrawl。指定 depth 时先执行研究流程。每条结果保留插件返回的引擎名。第三方凭据和自建服务需用户单独设置 LUMINEDESK_SEARCH_ 前缀的环境变量并由助手明确选源，密钥值不交给模型。网页及配图读取进程不继承这些设置。

@@ -279,6 +279,41 @@ public sealed class AdvisorApiTests
         }
     }
 
+    /// <summary>核实工具自动或主动刷新后，模型从新图旁读到最新倒计时，包括计时已到而输入已恢复的情况。</summary>
+    [Theory]
+    [InlineData(true, 2.25)]
+    [InlineData(false, 2.25)]
+    [InlineData(false, 0)]
+    public async Task RefreshedImageCarriesLiveReviewTiming(bool explicitCall, double remaining)
+    {
+        var history = new History();
+        _options.AllowTimedWait = true;
+        var tools = new AdvisorTools(_options, new("demo", "goal", [7], history,
+            Refresh: _ => Task.FromResult(new AdvisorView([6], 102, 12, history, WaitRemainingSeconds: remaining,
+                ReviewElapsedSeconds: 12.75)), WaitRemainingSeconds: 15,
+            RefreshWithHold: (_, _) => throw new InvalidOperationException()));
+        var calls = new JsonArray(new JsonObject
+        {
+            ["id"] = "id", ["function"] = new JsonObject
+            {
+                ["name"] = explicitCall ? "current_frame" : "read_history",
+                ["arguments"] = explicitCall ? "{}" : """{"kind":"frames","count":1}""",
+            },
+        });
+        var messages = new List<object>();
+        Assert.Null(await tools.RespondAsync(calls, messages, default));
+        var items = JsonNode.Parse(JsonSerializer.Serialize(messages[^1]))!["content"]!.AsArray();
+        var caption = items[^2]!["text"]!.GetValue<string>();
+        Assert.Contains("\"waitRemainingSeconds\":" + JsonSerializer.Serialize(remaining), caption);
+        Assert.Contains("\"reviewElapsedSeconds\":12.75", caption);
+        Assert.Contains("current_frame(holdSeconds)", caption);
+        if (explicitCall)
+        {
+            var reply = JsonNode.Parse(JsonSerializer.Serialize(messages[1]))!["content"]!.GetValue<string>();
+            Assert.Equal(remaining, JsonNode.Parse(reply)!["waitRemainingSeconds"]!.GetValue<double>());
+        }
+    }
+
     /// <summary>历史图片之后补充实时图，同批只在最后一次读图后补一次。显式刷新后的文字查询不引发重复刷新。</summary>
     [Theory]
     [InlineData("frames", 1, 1)]

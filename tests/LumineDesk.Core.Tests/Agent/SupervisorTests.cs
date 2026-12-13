@@ -538,6 +538,8 @@ public sealed class SupervisorTests
             var view = await refresh.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Equal(2, view.FrameId);
             Assert.Equal(12, view.HoldRemainingSeconds);
+            Assert.Equal(12, view.WaitRemainingSeconds);
+            Assert.Equal(2, view.ReviewElapsedSeconds);
             fake.Now = mode == "expired" ? 20 : 6;
             Assert.Equal(mode == "expired" ? 0 : 8, worker.WaitRemainingSeconds);
             if (mode == "release")
@@ -624,12 +626,19 @@ public sealed class SupervisorTests
             Assert.Equal(30, fake.LastInput.WaitRemainingSeconds);
             fake.Now = mode == "expired" ? 41 : 17;
             Assert.Equal(mode == "expired" ? 0 : 23, worker.WaitRemainingSeconds);
+            var refresh = fake.LastInput.Refresh!(default);
+            worker.Offer([3], [0], 4);
+            var view = await refresh.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Null(view.HoldRemainingSeconds);
+            Assert.Equal(mode == "expired" ? 31 : 7, view.ReviewElapsedSeconds);
+            Assert.Equal(mode == "expired" ? 0 : 23, view.WaitRemainingSeconds);
+            Assert.Equal(view.WaitRemainingSeconds, worker.WaitRemainingSeconds);
             if (mode == "failed") fake.Gate.SetException(new InvalidOperationException("offline"));
             else fake.Gate.SetResult();
             if (mode == "rescheduled")
             {
                 await WaitUntil(() => worker.NeedsFrame);
-                worker.Acknowledge(worker.Offer([4], [0], 4)!);
+                worker.Acknowledge(worker.Offer([4], [0], 5)!);
             }
             await WaitUntil(() => worker.NeedsFrame);
             Assert.Equal(mode switch { "ordinary" => 23, "rescheduled" => 30, _ => 0 }, worker.WaitRemainingSeconds);

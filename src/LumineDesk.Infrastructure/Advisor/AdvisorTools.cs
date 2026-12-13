@@ -550,18 +550,25 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         _frame = view.FrameId;
         _priorReads += _history?.Reads ?? 0;
         _history = new(view.History);
-        Log("current_frame", new { view.At, holdSeconds, view.HoldRemainingSeconds,
+        // 自动刷新没有单独的工具回包。把实时计时放在新图旁，避免沿用轮首的剩余时间。
+        double? waitRemainingSeconds = CanInspect ? view.WaitRemainingSeconds : null;
+        double? reviewElapsedSeconds = CanInspect ? view.ReviewElapsedSeconds : null;
+        Log("current_frame", new { view.At, holdSeconds, view.HoldRemainingSeconds, waitRemainingSeconds, reviewElapsedSeconds,
             decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId,
             comparisonFrame = view.History.Comparison?.Earlier.Id, comparisonSeconds = view.History.Comparison?.ElapsedSeconds });
-        var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
+        var context = JsonSerializer.Serialize(new { view.FrameId, view.At, waitRemainingSeconds, reviewElapsedSeconds,
+            history = view.History.Index,
             keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At),
             closestEarlierView = EarlierSummary(view.ClosestEarlierView),
             newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
         AppendComparison(images, view.History);
-        images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
+        var timing = CanInspect && (input.WaitRemainingSeconds > 0 || view.HoldRemainingSeconds is not null)
+            ? "waitRemainingSeconds 是此刻剩余的输入暂停时间，查资料也计时。需要时可用 current_frame(holdSeconds) 重新取图。\n" : "";
+        images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + timing + Review });
         images.Add(HistoryTools.Image(view.Jpeg));
         AppendRecentKeys(images, view.History, view.FrameId);
-        return JsonSerializer.Serialize(new { view.FrameId, view.At, view.HoldRemainingSeconds, history = view.History.Index }, Json);
+        return JsonSerializer.Serialize(new { view.FrameId, view.At, view.HoldRemainingSeconds, waitRemainingSeconds,
+            reviewElapsedSeconds, history = view.History.Index }, Json);
     }
 
     /// <summary>正常检索保持服务优先级。复用仅返回同一任务的公开结果，取消时不进入回退。</summary>

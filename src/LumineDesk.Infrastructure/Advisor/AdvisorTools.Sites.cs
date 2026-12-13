@@ -64,8 +64,9 @@ internal sealed partial class AdvisorTools
     {
         get
         {
-            var notice = CanInspect && input.PreviousObservation?.State is "undelivered" or "blocked"
-                ? "界面变化快时可用 current_frame(holdSeconds=秒数) 暂停输入取新图，回复即恢复。口头要求停下无法确保等待。\n" : "";
+            var notice = CanInspect && (input.PreviousObservation?.State is "undelivered" or "blocked" ||
+                input.WaitRemainingSeconds > 0)
+                ? "Lumine 会继续操作。current_frame(holdSeconds) 可暂停输入取新图，send_to_lumine 可用 nextObservationSeconds 和 reviewHoldSeconds 预约复查暂停。游戏时间照常流逝。\n" : "";
             if (StepPassages is not { } passages) return notice + Review;
             if (input.LastStepSearch?.Returned == 0) notice += "上次刷新失败，沿用本步先前命中的小节。\n";
             var entries = passages.Select((p, i) => new

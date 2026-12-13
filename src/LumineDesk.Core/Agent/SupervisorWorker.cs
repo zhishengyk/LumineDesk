@@ -362,6 +362,7 @@ internal sealed class SupervisorWorker
     {
         var first = _firstFrame ??= frame.Id;
         var snapshot = History.Snapshot(history, frame.Id, first, frame.At);
+        var started = _context.Clock.Now;
         // 更新当前图时同步刷新历史和建议的参考签名，旧画面不再参与场景比较。
         async Task<AdvisorView> Refresh(CancellationToken cancel)
         {
@@ -369,7 +370,8 @@ internal sealed class SupervisorWorker
             frame = await _frames.Reader.ReadAsync(cancel).ConfigureAwait(false);
             snapshot = History.Snapshot(history, frame.Id, first, frame.At);
             return new(frame.Jpeg, frame.Id, frame.At, snapshot, _recall.Find(frame.Signature, frame.At, history),
-                _inspection is { } active ? Math.Max(0, active.End - _context.Clock.Now) : null);
+                _inspection is { } active ? Math.Max(0, active.End - _context.Clock.Now) : null,
+                WaitRemainingSeconds, Math.Round(Math.Max(0, _context.Clock.Now - started), 2));
         }
 
         // 只停本局输入并读新图，不携带旧画面上的任何操作。时限从工具调用时开始。
@@ -395,7 +397,6 @@ internal sealed class SupervisorWorker
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
             _sessionMemory);
-        var started = _context.Clock.Now;
         var result = await _context.Model.AssessAsync(_settings, input, token);
         _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
         token.ThrowIfCancellationRequested();
