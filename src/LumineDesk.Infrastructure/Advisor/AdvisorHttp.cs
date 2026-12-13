@@ -29,12 +29,12 @@ public sealed class AdvisorHttp : IDisposable
         // 只在 application/json 请求中使用。避免中文和 Base64 加号额外转义及整份 UTF-16 中间字符串。
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, AdvisorTools.Json);
         reportSize?.Invoke(bytes.Length);
+        HttpContent body = settings.UploadKibPerSecond > 0
+            ? new PacedJsonContent(bytes, settings.UploadKibPerSecond) : new ByteArrayContent(bytes);
+        body.Headers.ContentType = new MediaTypeHeaderValue("application/json", "utf-8");
         return SendAsync(new HttpRequestMessage(HttpMethod.Post, settings.BaseUrl.Trim().TrimEnd('/') + "/" + path)
         {
-            Content = new ByteArrayContent(bytes)
-            {
-                Headers = { ContentType = new MediaTypeHeaderValue("application/json", "utf-8") },
-            },
+            Content = body,
         }, settings.ApiKey, token);
     }
 

@@ -83,6 +83,19 @@ public sealed partial class SupervisorViewModel : ObservableObject
         set { if (value != Model) { Current.Model = value; Changed(nameof(Model), true); } }
     }
 
+    /// <summary>与实时模型共用网络时，可单独调节助手上传速率。负值按不限速处理。</summary>
+    public int UploadKibPerSecond
+    {
+        get => Math.Max(0, Current.UploadKibPerSecond);
+        set
+        {
+            var rate = Math.Max(0, value);
+            if (rate == Current.UploadKibPerSecond) return;
+            Current.UploadKibPerSecond = rate;
+            Changed(nameof(UploadKibPerSecond));
+        }
+    }
+
     /// <summary>随时撤销等待权限，配置变更会终止本次等待。</summary>
     public bool AllowTimedWait
     {

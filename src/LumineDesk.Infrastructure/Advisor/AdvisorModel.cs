@@ -131,7 +131,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         };
         if (tools.Length > 0) payload["tools"] = tools;
         var raw = await http.ModelAsync(settings, "chat/completions", payload, token,
-            bytes => observation?.Log("model_request", new { bytes })).ConfigureAwait(false);
+            bytes => observation?.Log("model_request", new { bytes, settings.UploadKibPerSecond })).ConfigureAwait(false);
         return JsonNode.Parse(raw)?["choices"]?[0]?["message"] ?? throw new JsonException("Missing message");
     }
 

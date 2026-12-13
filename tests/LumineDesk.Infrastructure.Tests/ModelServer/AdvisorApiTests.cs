@@ -13,15 +13,18 @@ namespace LumineDesk.Infrastructure.Tests.ModelServer;
 /// <summary>完全离线的视觉、搜索与请求契约测试。</summary>
 public sealed class AdvisorApiTests
 {
-    /// <summary>模型图片的加号和中文直接进入 UTF-8，日志只带长度。解码后 JSON 值原样保留。</summary>
-    [Fact]
-    public async Task ModelRequestReportsActualUtf8SizeWithoutCopyingPrivateContent()
+    /// <summary>模型图片的加号和中文直接进入 UTF-8，日志只带长度和速率。解码后 JSON 值原样保留。</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1024)]
+    public async Task ModelRequestReportsActualUtf8SizeWithoutCopyingPrivateContent(int rate)
     {
         var dir = Directory.CreateTempSubdirectory();
         try
         {
             var handler = new StubHandler().Json("/v1/chat/completions", """{"choices":[{"message":{"content":"{}"}}]}""");
             using var http = new AdvisorHttp(handler);
+            _options.UploadKibPerSecond = rate;
             var model = new AdvisorModel(http, new AdvisorTrace(dir.FullName));
             await model.AssessAsync(_options, new("demo", "短句+私有", [251, 239, 190]), default);
             var request = Assert.Single(handler.Requests);
@@ -34,10 +37,42 @@ public sealed class AdvisorApiTests
             Assert.Equal("短句+私有", JsonNode.Parse(first)!["goal"]!.GetValue<string>());
             var events = File.ReadLines(Assert.Single(dir.GetFiles("*.jsonl")).FullName).Select(s => JsonNode.Parse(s)!);
             var data = events.Single(e => e["kind"]!.ToString() == "model_request")["data"]!.AsObject();
-            Assert.Equal("bytes", Assert.Single(data).Key);
+            Assert.Equal(2, data.Count);
+            Assert.Equal(rate, data["uploadKibPerSecond"]!.GetValue<int>());
             Assert.Equal(request.Body.Length, data["bytes"]!.GetValue<int>());
         }
         finally { dir.Delete(true); }
+    }
+
+    /// <summary>第一段不等待，后续写入分散在时间轴上。取消时中止等待，不发送剩余内容。</summary>
+    [Fact]
+    public async Task UploadPacingAllowsImmediateCancellationBetweenWrites()
+    {
+        using var body = new PacedJsonContent(new byte[4096], 1);
+        using var stream = new MemoryStream();
+        using var stop = new CancellationTokenSource();
+        var copy = body.CopyToAsync(stream, stop.Token);
+        Assert.Equal(1024, stream.Length);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => copy);
+        Assert.Equal(1024, stream.Length);
+    }
+
+    /// <summary>分段大小不能影响请求长度及末段内容。极高速率也不发生整数溢出。</summary>
+    [Theory]
+    [InlineData(256)]
+    [InlineData(int.MaxValue)]
+    public async Task PacedUploadsPreserveAllBytesAndKnownLength(int rate)
+    {
+        var data = new byte[20503];
+        new Random(8).NextBytes(data);
+        using var body = new PacedJsonContent(data, rate);
+        using var stream = new MemoryStream();
+        Assert.Equal(data.Length, body.Headers.ContentLength);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await body.CopyToAsync(stream, default(CancellationToken));
+        if (rate == 256) Assert.True(sw.ElapsedMilliseconds >= 50);
+        Assert.Equal(data, stream.ToArray());
     }
 
     /// <summary>关闭实际联网，验证没有可用插件时能区分失败和有效搜索。</summary>

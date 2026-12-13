@@ -15,6 +15,9 @@ public sealed class SupervisorSettings
     /// <summary>视觉模型名。</summary>
     public string Model { get; set; } = "";
 
+    /// <summary>每个助手 API 请求的上传速率，单位 KiB/s。零表示不限速，不影响实时模型。</summary>
+    public int UploadKibPerSecond { get; set; }
+
     /// <summary>允许按指定来源检索攻略。</summary>
     public bool SearchEnabled { get; set; }
 

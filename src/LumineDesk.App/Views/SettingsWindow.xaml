@@ -120,6 +120,13 @@
                         <TextBlock Style="{StaticResource RowTitle}" Text="{l:Tr supervisor.model}" />
                         <ui:TextBox Margin="0,4,0,8" AutomationProperties.Name="{l:Tr supervisor.model}"
                                     Text="{Binding Model, UpdateSourceTrigger=PropertyChanged}" />
+                        <DockPanel Margin="0,0,0,8">
+                            <ui:TextBox DockPanel.Dock="Right" Width="96" Margin="10,0,0,0"
+                                        AutomationProperties.Name="{l:Tr supervisor.uploadRate}"
+                                        Text="{Binding UploadKibPerSecond, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                            <TextBlock Style="{StaticResource RowTitle}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       Text="{l:Tr supervisor.uploadRate}" />
+                        </DockPanel>
                         <DockPanel>
                             <ui:Button DockPanel.Dock="Left" Content="{l:Tr supervisor.probe}" Command="{Binding ProbeCommand}" />
                             <TextBlock VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap"

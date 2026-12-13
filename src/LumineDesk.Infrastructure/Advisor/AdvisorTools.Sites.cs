@@ -120,7 +120,7 @@ internal sealed partial class AdvisorTools
           "sourceId":{"type":"integer","minimum":1},"sectionId":{"type":"integer","minimum":1},"find":{"type":"string"},
           "offset":{"type":"integer","minimum":0},"maxCharacters":{"type":"integer","minimum":1},
           "imageId":{"type":"integer","minimum":1},
-          "original":{"type":"boolean","default":false,"description":"Omit for fast full-resolution images. Set true to reread fine details in the original format."},
+          "original":{"type":"boolean","default":false,"description":"Default preserves resolution. True requests lossless source details at higher cost. Every subsequent tool call reuploads all images."},
           "timeoutSeconds":{"type":"number","minimum":0,"description":"Optional time budget for this read. Default 8 seconds. Use 0 for the normal HTTP timeout."}
         },"additionalProperties":false}}}
         """)!;
