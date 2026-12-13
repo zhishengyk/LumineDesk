@@ -1,8 +1,6 @@
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
-using LumineDesk.Core.Protocol;
 
 namespace LumineDesk.Core.Agent;
 
@@ -10,7 +8,7 @@ namespace LumineDesk.Core.Agent;
 internal sealed class SupervisorWorker
 {
     /// <summary>签名与截图共享相同的采样时刻。</summary>
-    private sealed record Sample(byte[] Jpeg, int[] Signature, double Time);
+    private sealed record Sample(byte[] Jpeg, int[] Signature, double Time, int Id, double At);
 
     /// <summary>只允许消费一次，记录画面前提和后续验证目标。</summary>
     private sealed record Ticket(AdvisorHint Hint, Sample Frame, string Objective, string Expected);
@@ -30,8 +28,11 @@ internal sealed class SupervisorWorker
         SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest,
     });
 
-    /// <summary>最近已经开始执行的动作，不转发输入事件或原始日志。</summary>
-    private readonly ConcurrentQueue<string> _actions = new();
+    /// <summary>运行历史仅向本次观察开放只读视图。</summary>
+    internal SessionHistory History { get; }
+
+    /// <summary>由模型在上次观察时显式指定的预读请求。</summary>
+    private HistoryRead[]? _prefetch;
 
     /// <summary>独立的停用令牌，随游戏停止一起取消。</summary>
     private readonly CancellationTokenSource _stop;
@@ -58,8 +59,9 @@ internal sealed class SupervisorWorker
     private int _delivered;
 
     /// <summary>启动后台消费者。</summary>
-    internal SupervisorWorker(SupervisorContext context, SupervisorSettings settings)
+    internal SupervisorWorker(SupervisorContext context, SupervisorSettings settings, SessionHistory? history = null)
     {
+        History = history ?? new SessionHistory();
         _context = context;
         _settings = settings;
         _status = new("watching", !context.CanAppend);
@@ -82,28 +84,15 @@ internal sealed class SupervisorWorker
         _ = Completion.ContinueWith(_ => _stop.Dispose(), TaskScheduler.Default);
     }
 
-    /// <summary>将按键和移动方向归纳成一批短描述。</summary>
-    internal void RememberAction(IReadOnlyList<ActionSlice> batch)
-    {
-        var keys = string.Join("+", batch.SelectMany(slice => slice.Keys).Distinct().Take(6));
-        var x = Math.Sign(batch.Sum(slice => (long)slice.Dx));
-        var y = Math.Sign(batch.Sum(slice => (long)slice.Dy));
-        _actions.Enqueue($"{keys}({x},{y})");
-        while (_actions.Count > 12)
-        {
-            _actions.TryDequeue(out _);
-        }
-    }
-
     /// <summary>非阻塞发布帧，且仅在未过期、画面相近时领取建议。</summary>
-    internal AdvisorHint? Offer(byte[] jpeg, int[] signature)
+    internal AdvisorHint? Offer(byte[] jpeg, int[] signature, int frameId = 0)
     {
         if (_stop.IsCancellationRequested)
         {
             return null;
         }
 
-        var sample = new Sample(jpeg, signature, _context.Clock.Now);
+        var sample = new Sample(jpeg, signature, _context.Clock.Now, frameId, _context.Clock.UnixNow);
         if (Interlocked.Exchange(ref _sampleRequested, 0) != 0)
         {
             _frames.Writer.TryWrite(sample);
@@ -150,7 +139,7 @@ internal sealed class SupervisorWorker
         try
         {
             token.ThrowIfCancellationRequested();
-            try { history.AddRange(_context.Memory.Load(_scope).TakeLast(12)); }
+            try { history.AddRange(_context.Memory.Load(_scope)); }
             catch (Exception) { _status = _status with { MemoryError = true }; }
 
             var policy = new SupervisorPolicy();
@@ -191,11 +180,13 @@ internal sealed class SupervisorWorker
         var sent = Interlocked.Exchange(ref _sent, null);
         if (sent is not null)
         {
-            history.Add(new(sent.Objective, "", "", sent.Hint.Text, sent.Expected, "pending", "attempt"));
+            history.Add(new(sent.Objective, "", "", sent.Hint.Text, sent.Expected, "pending", "attempt",
+                sent.Frame.At, sent.Frame.Id, History.Run));
+            Persist(history.Count, history[^1], token);
         }
 
-        var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, _actions.ToArray(),
-            history.TakeLast(12).ToArray(), policy.Sources);
+        var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, policy.Sources,
+            History.Snapshot(history, frame.Id), _prefetch, frame.Id, frame.At, _settings.SearchEnabled);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         if (_context.Clock.Now - frame.Time > 12)
@@ -204,7 +195,8 @@ internal sealed class SupervisorWorker
             return;
         }
 
-        var decision = policy.Evaluate(result, input.Actions, _context.Clock.Now, _settings.SearchEnabled);
+        _prefetch = result.NextRead;
+        var decision = policy.Evaluate(result, _settings.SearchEnabled);
         Interlocked.Exchange(ref _pending, null);
         if (_context.CanAppend && decision.Suggest)
         {
@@ -213,12 +205,11 @@ internal sealed class SupervisorWorker
 
         _status = new(decision.Phase, !_context.CanAppend, result.Objective, result.Evidence, result.Plan,
             decision.Suggest ? result.Hint : "", result.Outcome, decision.SearchStatus, decision.References,
-            MemoryError: _status.MemoryError);
-        Remember(history, result, decision.Phase);
-
+            MemoryError: _status.MemoryError, ReadCount: _status.ReadCount + result.ReadCount);
         token.ThrowIfCancellationRequested();
-        try { _context.Memory.Save(_scope, history.ToArray(), token); }
-        catch (Exception) when (!token.IsCancellationRequested) { _status = _status with { MemoryError = true }; }
+        var updated = Remember(history, result, decision.Phase, frame.At, frame.Id, History.Run);
+        if (updated >= 0) Persist(updated + 1, history[updated], token);
+        Persist(history.Count, history[^1], token);
 
         if (decision.Query is { } query)
         {
@@ -238,27 +229,29 @@ internal sealed class SupervisorWorker
         }
     }
 
-    /// <summary>同目标同状态只保留最近两次观察，优先保留完成证据与已尝试的纠偏。</summary>
-    internal static void Remember(List<ProgressNote> history, Assessment result, string phase)
+    /// <summary>以追加方式保存观察；存储故障不能阻断模型操作。</summary>
+    private void Persist(int id, ProgressNote note, CancellationToken token)
     {
-        var attempt = history.FindLastIndex(note => note.State == "attempt" && note.Outcome == "pending");
-        if (attempt >= 0 && result.Outcome is "success" or "failed")
+        try { _context.Memory.Append(_scope, id, note, token); }
+        catch (Exception) when (!token.IsCancellationRequested) { _status = _status with { MemoryError = true }; }
+    }
+
+    /// <summary>保留每次观察，返回需要更新的尝试下标，给模型自主查阅原始时间顺序。</summary>
+    internal static int Remember(List<ProgressNote> history, Assessment result, string phase,
+        double at = 0, int? frame = null, string? run = null)
+    {
+        var updated = -1;
+        if (result.Outcome is "success" or "failed")
         {
-            history[attempt] = history[attempt] with { Outcome = result.Outcome, Evidence = result.Evidence };
+            var attempt = history.FindLastIndex(note => note.State == "attempt" && note.Run == run);
+            if (attempt >= 0 && history[attempt].Outcome == "pending")
+            {
+                history[attempt] = history[attempt] with { Outcome = result.Outcome, Evidence = result.Evidence };
+                updated = attempt;
+            }
         }
 
-        var note = new ProgressNote(result.Objective, result.Evidence, result.Plan, "", "", result.Outcome, phase);
-        if (history.Count >= 2 && history[^1].State == phase && history[^1].Objective == result.Objective &&
-            history[^2].State == phase && history[^2].Objective == result.Objective)
-        {
-            history.RemoveAt(history.Count - 2);
-        }
-
-        history.Add(note);
-        while (history.Count > 12)
-        {
-            var index = history.FindIndex(0, history.Count - 4, item => item.State is not ("attempt" or "complete"));
-            history.RemoveAt(Math.Max(index, 0));
-        }
+        history.Add(new(result.Objective, result.Evidence, result.Plan, "", "", result.Outcome, phase, at, frame, run));
+        return updated;
     }
 }

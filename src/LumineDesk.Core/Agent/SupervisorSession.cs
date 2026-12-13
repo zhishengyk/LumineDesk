@@ -9,7 +9,7 @@ namespace LumineDesk.Core.Agent;
 /// <summary>供设置面板轮询的只读结果。消息中不包含凭据或原始 HTTP 响应。</summary>
 public sealed record SupervisorStatus(string Phase, bool ObserveOnly = false, string Objective = "",
     string Evidence = "", string Plan = "", string Hint = "", string Outcome = "",
-    string Search = "", GuideSource[]? Sources = null, int Delivered = 0, bool MemoryError = false);
+    string Search = "", GuideSource[]? Sources = null, int Delivered = 0, bool MemoryError = false, int ReadCount = 0);
 
 /// <summary>每次游戏会话独立的助手。停用、接管与上下文重置都丢掉整个旧工作者。</summary>
 public sealed class SupervisorSession : IAgentMonitor, IDisposable
@@ -32,6 +32,9 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
     /// <summary>工作者的引用也是本次运行阶段的标识。</summary>
     private volatile SupervisorWorker? _worker;
 
+    /// <summary>同一次运行和相同助手配置可以跨暂停查询历史。</summary>
+    private SessionHistory? _history;
+
     /// <summary>切到设置窗口时仍可查看上一次观察，旧建议不会再进入请求。</summary>
     private volatile SupervisorStatus _last = new("idle");
 
@@ -50,6 +53,8 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
     {
         lock (_gate)
         {
+            if (!settings.Enabled || _settings.Model != settings.Model || _settings.BaseUrl != settings.BaseUrl ||
+                _settings.ApiKey != settings.ApiKey) _history = null;
             _settings = settings.Copy();
             Restart();
             _last = new("idle");
@@ -83,22 +88,23 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         old?.Stop();
         if (!_disposed && _running && _settings.Enabled && _settings.Ready && !_context.Stop.IsCancellationRequested)
         {
-            _worker = new SupervisorWorker(_context, _settings);
+            _worker = new SupervisorWorker(_context, _settings, _history ??= new SessionHistory());
         }
     }
 
     /// <summary>重用已编码图像，签名失败时单独跳过助手，不影响主请求。</summary>
-    internal AdvisorHint? Observe(IFrameLease frame, IFrameEncoder encoder, byte[] jpeg)
+    internal AdvisorHint? Observe(IFrameLease frame, IFrameEncoder encoder, byte[] jpeg, int observationIndex = -1)
     {
         var worker = _worker;
-        if (worker is null || !worker.NeedsFrame)
+        if (worker is null)
         {
             return null;
         }
 
         try
         {
-            return worker.Offer(jpeg, encoder.ComputeSignature(frame));
+            worker.History.Capture(observationIndex, frame.CapturedAtUnix, jpeg);
+            return worker.NeedsFrame ? worker.Offer(jpeg, encoder.ComputeSignature(frame), observationIndex + 1) : null;
         }
         catch (Exception)
         {
@@ -110,10 +116,16 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
     internal void Acknowledge(AdvisorHint hint) => _worker?.Acknowledge(hint);
 
     /// <inheritdoc />
-    public void OnActionStarted(int observationIndex, IReadOnlyList<ActionSlice> action) => _worker?.RememberAction(action);
+    public void OnActionStarted(int observationIndex, IReadOnlyList<ActionSlice> action) =>
+        _worker?.History.Started(observationIndex, action);
 
     /// <inheritdoc />
-    public void OnRecord(JsonObject record) { }
+    public void OnRecord(JsonObject record)
+    {
+        // 可选的记录字段格式变化时仅跳过这次采样，协调线程仍按原序交付执行日志。
+        try { _worker?.History.Commit(record); }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException) { }
+    }
 
     /// <inheritdoc />
     public void Dispose()
@@ -122,6 +134,7 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         {
             _disposed = true;
             Restart();
+            _history = null;
         }
     }
 }

@@ -1,0 +1,164 @@
+using System.Text.Json.Nodes;
+using LumineDesk.Core.Ports;
+using LumineDesk.Core.Protocol;
+
+namespace LumineDesk.Core.Agent;
+
+/// <summary>单次游戏会话的只读工具数据源。只记录模型动作，绝不采集用户输入。</summary>
+internal sealed class SessionHistory(int imageBudget = 64 * 1024 * 1024)
+{
+    /// <summary>短锁只保护引用和索引，不在锁内编码、联网或读写文件。</summary>
+    private readonly object _gate = new();
+    /// <summary>按观察编号提交的完整执行批次。</summary>
+    private readonly List<ExecutedBatch> _actions = [];
+    /// <summary>只保留模型公开输出的决策字段，不复制完整请求与日志对象。</summary>
+    private readonly List<DecisionRecord> _decisions = [];
+    /// <summary>复用已编码的 JPEG，按字节淘汰最早的帧。</summary>
+    private readonly Queue<HistoryFrame> _frames = new();
+    /// <summary>当前帧缓存占用。</summary>
+    private long _bytes;
+    /// <summary>实际开始执行的批次，等待协调线程确认执行状态。</summary>
+    private readonly Dictionary<int, IReadOnlyList<ActionSlice>> _started = [];
+    /// <summary>过滤在切换助手前已经发出的推理，避免旧上下文流入新端点。</summary>
+    private int _first = int.MaxValue;
+    /// <summary>跨运行的观察可凭此区分同号画面。</summary>
+    internal string Run { get; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>记录模型输入图，与动作及决策统一为一开始的编号。</summary>
+    internal void Capture(int index, double at, byte[] jpeg)
+    {
+        if (index < 0 || jpeg.Length == 0 || jpeg.Length > imageBudget) return;
+        lock (_gate)
+        {
+            _first = Math.Min(_first, index);
+            _frames.Enqueue(new(index + 1, at, jpeg));
+            _bytes += jpeg.Length;
+            while (_bytes > imageBudget) _bytes -= _frames.Dequeue().Jpeg.Length;
+        }
+    }
+
+    /// <summary>只暂存动作引用，批次被中断或丢弃时不计入已执行动作。</summary>
+    internal void Started(int index, IReadOnlyList<ActionSlice> batch)
+    {
+        lock (_gate)
+        {
+            if (index >= _first) _started[index] = batch;
+        }
+    }
+
+    /// <summary>在日志对象交接给写入线程前提取白名单字段。</summary>
+    internal void Commit(JsonObject record)
+    {
+        if (record.GetInt("observation_index") is not { } index) return;
+        var status = record.GetString("action_status") ?? "unknown";
+        var thought = record.GetString("thought");
+        var at = record.GetDouble("observation_captured_at_unix") ?? record.GetDouble("inference_started_at_unix") ?? 0;
+        lock (_gate)
+        {
+            if (index < _first) return;
+            if (_started.Remove(index, out var batch) && status == "executed")
+            {
+                var trace = record["action_continuity"] as JsonObject;
+                var extension = trace?["extension"] as JsonObject;
+                var held = (extension?["held_keys"] as JsonArray)?.Select(v => v!.GetValue<string>()).ToArray();
+                if (trace?["executed_frames"] is JsonArray actual)
+                {
+                    // 自适应模式使用实际交接给窗口的切片，包含延长按键的单独时长。
+                    batch = actual.Select(frame => new ActionSlice(frame![0]![0]!.GetValue<int>(),
+                        frame[0]![1]!.GetValue<int>(), frame[0]![2]!.GetValue<int>(),
+                        frame[1]!.AsArray().Select(k => k!.GetValue<string>()).ToArray())).ToArray();
+                }
+                _actions.Add(new(index + 1, record.GetDouble("action_started_at_unix") ?? at,
+                    record.GetDouble("action_finished_at_unix"), batch, held, extension?.GetDouble("duration_ms")));
+            }
+
+            if (!string.IsNullOrWhiteSpace(thought))
+            {
+                _decisions.Add(new(index + 1, at, thought, status));
+            }
+        }
+    }
+
+    /// <summary>冻结本次可读范围。新动作在下一次观察可见。文字观察仅由后台消费者更新。</summary>
+    internal IAdvisorHistory Snapshot(List<ProgressNote> notes, int currentFrame)
+    {
+        lock (_gate)
+        {
+            var frames = _frames.Where(f => f.Id < currentFrame).ToArray();
+            var index = new HistoryIndex(Run, Range(_actions, item => item.Id), Range(_decisions, item => item.Id),
+                new(notes.Count, notes.Count == 0 ? null : 1, notes.Count == 0 ? null : notes.Count),
+                Range(frames, item => item.Id));
+            return new View(this, index, notes, frames);
+        }
+    }
+
+    /// <summary>无需遍历整表即可取得可用范围。</summary>
+    private static HistoryRange Range<T>(IReadOnlyList<T> values, Func<T, int> id) =>
+        values.Count == 0 ? new(0, null, null) : new(values.Count, id(values[0]), id(values[^1]));
+
+    /// <summary>每张新图对应一个视图，翻页期间新加入的事件不会导致页码偏移。</summary>
+    private sealed class View(SessionHistory owner, HistoryIndex index, List<ProgressNote> notes,
+        HistoryFrame[] frames) : IAdvisorHistory
+    {
+        /// <inheritdoc />
+        public HistoryIndex Index => index;
+
+        /// <inheritdoc />
+        public HistoryPage Read(HistoryRead request)
+        {
+            var kind = request.Kind;
+            var size = Math.Min(request.Count, kind == "frames" ? 4 : 96);
+            if (size < 1 || request.Before is <= 0 || request.Ids is { Length: > 96 })
+                throw new ArgumentException("Invalid range");
+            lock (owner._gate)
+            {
+                return kind switch
+                {
+                    "actions" => Page(index.Actions.Count, i => owner._actions[i], e => e.Id,
+                        (rows, next, missing) => new(kind, next, missing, Actions: rows)),
+                    "decisions" => Page(index.Decisions.Count, i => owner._decisions[i], e => e.Id,
+                        (rows, next, missing) => new(kind, next, missing, Decisions: rows)),
+                    "observations" => Page(index.Observations.Count, i => new ObservationRecord(i + 1, notes[i]), e => e.Id,
+                        (rows, next, missing) => new(kind, next, missing, Observations: rows)),
+                    "frames" => Page(frames.Length, i => frames[i], e => e.Id,
+                        (rows, next, missing) => new(kind, next, missing, Frames: rows)),
+                    _ => throw new ArgumentException("Unknown history kind"),
+                };
+            }
+
+            // 二分查找第一个大于等于指定编号的位置，支持稀疏的决策和动作序号。
+            HistoryPage Page<T>(int count, Func<int, T> get, Func<T, int> id, Func<T[], int?, int[], HistoryPage> result)
+            {
+                int LowerBound(int target)
+                {
+                    int lo = 0, hi = count;
+                    while (lo < hi)
+                    {
+                        var mid = lo + (hi - lo) / 2;
+                        if (id(get(mid)) < target) lo = mid + 1;
+                        else hi = mid;
+                    }
+                    return lo;
+                }
+
+                var rows = new List<T>();
+                if (request.Ids is { Length: > 0 } ids)
+                {
+                    if (ids.Length > size || request.Before is not null) throw new ArgumentException("Invalid ids");
+                    var missing = new List<int>();
+                    foreach (var key in ids.Distinct().OrderDescending())
+                    {
+                        var i = LowerBound(key);
+                        if (i < count && id(get(i)) == key) rows.Add(get(i));
+                        else missing.Add(key);
+                    }
+                    return result(rows.ToArray(), null, missing.ToArray());
+                }
+
+                var pos = request.Before is { } before ? LowerBound(before) : count;
+                while (pos > 0 && rows.Count < size) rows.Add(get(--pos));
+                return result(rows.ToArray(), pos > 0 ? id(rows[^1]) : null, []);
+            }
+        }
+    }
+}

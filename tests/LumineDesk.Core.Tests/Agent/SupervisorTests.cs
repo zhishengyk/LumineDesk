@@ -23,53 +23,38 @@ public sealed class SupervisorTests
         var policy = new SupervisorPolicy();
         for (var i = 0; i < 8; i++)
         {
-            var result = policy.Evaluate(Stuck with { State = state }, ["w", "w", "w", "w"], i * 5, true);
+            var result = policy.Evaluate(Stuck with { State = state, Hint = "", Query = "" }, true);
             Assert.False(result.Suggest);
             Assert.Null(result.Query);
         }
     }
 
-    /// <summary>连续失败需要稳定的目标，提示去重，搜索有冷却时间。</summary>
+    /// <summary>模型自行选择检索、提示或观察，目标改名和等待次数不构成门槛。</summary>
     [Fact]
-    public void StableFailureRequiresConfirmationAndDeduplicates()
+    public void ModelControlsSearchAndAdvice()
     {
         var policy = new SupervisorPolicy();
-        string[] actions = ["w", "w", "w", "w"];
-        Assert.False(policy.Evaluate(Stuck, actions, 0, true).Suggest);
-        Assert.False(policy.Evaluate(Stuck with { Objective = "Other" }, actions, 5, true).Suggest);
-        Assert.False(policy.Evaluate(Stuck, actions, 10, true).Suggest);
-        var result = policy.Evaluate(Stuck, actions, 15, true);
+        var result = policy.Evaluate(Stuck with { State = "waiting" }, true);
         Assert.False(result.Suggest);
         Assert.Equal("Quest Hall exit", result.Query);
-        Assert.True(policy.Evaluate(Stuck, actions, 19, true).Suggest);
-        var repeat = policy.Evaluate(Stuck, actions, 35, true);
-        Assert.False(repeat.Suggest);
-        Assert.Null(repeat.Query);
-        var complete = Stuck with { State = "complete" };
-        Assert.NotEqual("complete", policy.Evaluate(complete, actions, 40, true).Phase);
-        Assert.Equal("complete", policy.Evaluate(complete, actions, 45, true).Phase);
+        Assert.True(policy.Evaluate(Stuck with { Objective = "Changed", Query = "" }, true).Suggest);
+        Assert.Null(policy.Evaluate(Stuck, false).Query);
+        Assert.False(policy.Evaluate(Stuck with { Hint = "<invalid>", Query = "" }, false).Suggest);
+        Assert.False(policy.Evaluate(Stuck with { Hint = "", Query = "" }, false).Suggest);
     }
 
-    /// <summary>同一站、同一摘要、错阶段或虚构序号均不能通过联网核对。</summary>
-    [Theory]
-    [InlineData("https://b.example", "Another guide", 2, false, true)]
-    [InlineData("https://a.example/page", "Another guide", 2, false, false)]
-    [InlineData("https://b.example", "First guide", 2, false, false)]
-    [InlineData("https://b.example", "Another guide", 9, false, false)]
-    [InlineData("https://b.example", "Another guide", 2, true, false)]
-    public void SearchRequiresTwoIndependentMatches(string url, string text, int index, bool changed, bool valid)
+    /// <summary>模型可以自行选取来源，越界或已消费的引用不能注入。</summary>
+    [Fact]
+    public void ReferencesAreBoundToTheActualResponse()
     {
         var policy = new SupervisorPolicy();
-        for (var i = 0; i < 3; i++)
-        {
-            policy.Evaluate(Stuck with { Hint = "" }, [], i * 4, true);
-        }
-
-        policy.SetSources([new("First", "https://a.example", "First guide"), new("Second", url, text)]);
-        var value = Stuck with { Citations = [1, index], Objective = changed ? "Second room" : Stuck.Objective };
-        var result = policy.Evaluate(value, [], 19, true);
-        Assert.Equal(valid, result.Suggest);
-        Assert.Equal(valid ? 2 : 0, result.References?.Length ?? 0);
+        var source = new GuideSource("First", "https://a.example", "First guide");
+        policy.SetSources([source]);
+        var value = Stuck with { Query = "", Citations = [1] };
+        Assert.Equal(source, Assert.Single(policy.Evaluate(value, true).References!));
+        Assert.False(policy.Evaluate(value, true).Suggest);
+        policy.SetSources([source]);
+        Assert.False(policy.Evaluate(value with { Citations = [2] }, true).Suggest);
     }
 
     /// <summary>禁止将疑似账号、密钥或私有 URL 用作检索词。</summary>
@@ -83,7 +68,7 @@ public sealed class SupervisorTests
         var policy = new SupervisorPolicy();
         for (var i = 0; i < 5; i++)
         {
-            Assert.Null(policy.Evaluate(Stuck with { Query = query }, [], i * 5, true).Query);
+            Assert.Null(policy.Evaluate(Stuck with { Query = query }, true).Query);
         }
     }
 
@@ -96,15 +81,12 @@ public sealed class SupervisorTests
     public async Task HintIsBoundToFrameAndServer(int signature, int elapsed, bool append, bool accepted)
     {
         var fake = new Replay();
-        var worker = new SupervisorWorker(fake.Context(append), fake.Options);
+        // 隔离单次建议，避免第二轮独立回复与领取回执并发。
+        var worker = new SupervisorWorker(fake.Context(append) with { IntervalMs = 10000 }, fake.Options);
         try
         {
-            for (var i = 1; i <= 3; i++)
-            {
-                await WaitUntil(() => worker.NeedsFrame);
-                worker.Offer([(byte)i], [0]);
-                await WaitUntil(() => Volatile.Read(ref fake.Saves) >= i);
-            }
+            worker.Offer([1], [0]);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
 
             fake.Now = elapsed;
             var hint = worker.Offer([4], [signature]);
@@ -182,7 +164,7 @@ public sealed class SupervisorTests
         Assert.Equal("Outside", history[0].Evidence);
         Assert.Equal("Position 98", history[^2].Evidence);
         Assert.Equal("Position 99", history[^1].Evidence);
-        Assert.InRange(history.Count, 3, 12);
+        Assert.Equal(102, history.Count);
     }
 
     /// <summary>等待后台条件，避免依赖机器运行速度。</summary>
@@ -223,7 +205,7 @@ public sealed class SupervisorTests
         /// <inheritdoc />
         public ProgressNote[] Load(string scope) { Interlocked.Increment(ref Loads); return []; }
         /// <inheritdoc />
-        public void Save(string scope, ProgressNote[] notes, CancellationToken token) => Interlocked.Increment(ref Saves);
+        public void Append(string scope, int id, ProgressNote note, CancellationToken token) => Interlocked.Increment(ref Saves);
         /// <inheritdoc />
         public double Now { get; set; }
         /// <inheritdoc />

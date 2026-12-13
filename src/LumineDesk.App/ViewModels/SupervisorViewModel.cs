@@ -183,6 +183,7 @@ public sealed partial class SupervisorViewModel : ObservableObject
         if (snapshot.Evidence.Length > 0) lines.Add(T("evidence") + snapshot.Evidence);
         if (snapshot.Plan.Length > 0) lines.Add(T("plan") + snapshot.Plan);
         if (snapshot.Hint.Length > 0) lines.Add(T("hint") + snapshot.Hint);
+        if (snapshot.ReadCount > 0) lines.Add(T("reads") + snapshot.ReadCount);
         if (snapshot.Delivered > 0) lines.Add(T("sent") + snapshot.Delivered);
         if (snapshot.Outcome is "success" or "failed") lines.Add(T("outcome_" + snapshot.Outcome));
         if (snapshot.Search.Length > 0) lines.Add(T(snapshot.Search));

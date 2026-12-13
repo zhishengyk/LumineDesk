@@ -76,7 +76,7 @@ public sealed class InferenceStep
             if (frame is not null)
             {
                 var encoded = _encoder.Encode(frame, _frameSize);
-                hint = _supervisor?.Observe(frame, _encoder, encoded.Jpeg);
+                hint = _supervisor?.Observe(frame, _encoder, encoded.Jpeg, observationIndex);
                 frame.Dispose();
                 frame = null;
                 jpeg = encoded.Jpeg;

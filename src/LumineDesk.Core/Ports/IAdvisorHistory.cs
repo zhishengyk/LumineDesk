@@ -1,0 +1,40 @@
+using LumineDesk.Core.Protocol;
+
+namespace LumineDesk.Core.Ports;
+
+/// <summary>模型只能读取当前观察的历史快照，不接受文件名、脚本或网址。</summary>
+public interface IAdvisorHistory
+{
+    /// <summary>可用的历史种类、数量和编号范围。</summary>
+    HistoryIndex Index { get; }
+
+    /// <summary>从新到旧读取一页，游标指向本页最后一项。</summary>
+    HistoryPage Read(HistoryRead request);
+}
+
+/// <summary>按条数、排他上界或一组确切编号读取；由观察模型指定。</summary>
+public sealed record HistoryRead(string Kind, int Count, int? Before = null, int[]? Ids = null);
+
+/// <summary>同一次运行中，帧、动作和决策共用编号。观察跨运行独立编号。</summary>
+public sealed record HistoryIndex(string Run, HistoryRange Actions, HistoryRange Decisions,
+    HistoryRange Observations, HistoryRange Frames);
+
+/// <summary>历史表可能稀疏，不假设连续编号。</summary>
+public sealed record HistoryRange(int Count, int? First, int? Last);
+
+/// <summary>批次已实际执行，保留按时间排列的键、相对鼠标位移和滚轮切片。</summary>
+public sealed record ExecutedBatch(int Id, double At, double? End, IReadOnlyList<ActionSlice> Slices,
+    string[]? ExtendedKeys = null, double? ExtensionMs = null);
+
+/// <summary>游戏模型输出的决策文字，执行结果与计划分开表示。</summary>
+public sealed record DecisionRecord(int Id, double At, string Text, string Status);
+
+/// <summary>用持久编号查找对应的观察或尝试。</summary>
+public sealed record ObservationRecord(int Id, ProgressNote Note);
+
+/// <summary>历史图片只作为多模态输入发送，严禁写入摘要或重复序列化进文本。</summary>
+public sealed record HistoryFrame(int Id, double At, byte[] Jpeg);
+
+/// <summary>只填充请求的表。编号未命中时返回空页和缺失列表。</summary>
+public sealed record HistoryPage(string Kind, int? NextBefore, int[] Missing, ExecutedBatch[]? Actions = null,
+    DecisionRecord[]? Decisions = null, ObservationRecord[]? Observations = null, HistoryFrame[]? Frames = null);

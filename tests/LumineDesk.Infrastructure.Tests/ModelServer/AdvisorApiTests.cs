@@ -20,6 +20,78 @@ public sealed class AdvisorApiTests
         ApiKey = "test-only", SearchEnabled = true, SearchUrl = "https://search.example/search",
     };
 
+    /// <summary>检查请求范围的历史替身，空历史也可验证工具协议。</summary>
+    private sealed class History : IAdvisorHistory
+    {
+        /// <inheritdoc />
+        public HistoryIndex Index { get; } = new("run", new(80, 1, 80), new(1, 21, 21), new(0, null, null), new(1, 21, 21));
+        /// <summary>实际收到的模型指令。</summary>
+        internal List<HistoryRead> Calls { get; } = [];
+        /// <inheritdoc />
+        public HistoryPage Read(HistoryRead request)
+        {
+            Calls.Add(request);
+            return request.Kind switch
+            {
+                "frames" => new("frames", null, [], Frames: [new(21, 8, [9, 8, 7])]),
+                "decisions" => new("decisions", null, [], Decisions: [new(21, 8, "older decision", "executed")]),
+                _ => new("actions", 44, [], Actions: [new(44, 5, 6, [new(20, -7, 3, ["a"])])]),
+            };
+        }
+    }
+
+    /// <summary>无调用时不传历史；模型自主选取多类记录，历史图片与当前图独立且不重复编码。</summary>
+    [Fact]
+    public async Task ModelSelectsPagesThenPrefetchesOnlyWhatItAskedFor()
+    {
+        var handler = new StubHandler();
+        using var http = new AdvisorHttp(handler);
+        var model = new AdvisorModel(http);
+        var history = new History();
+        const string path = "/v1/chat/completions";
+        var input = new AdvisorInput("game", "goal", [1, 2, 3], [], history);
+        var answer = """{"state":"waiting","objective":"x","evidence":"y","plan":"z","outcome":"unknown","nextRead":[{"kind":"decisions","count":15}]}""";
+        var done = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = answer } } } });
+        var calls = new[] { new HistoryRead("actions", 37, 81), new HistoryRead("frames", 1, Ids: [21]) }
+            .Select((r, i) => new { id = $"call{i}", type = "function", function = new
+                { name = "read_history", arguments = JsonSerializer.Serialize(r, JsonSerializerOptions.Web) } }).ToArray();
+        handler.Json(path, JsonSerializer.Serialize(new { choices = new[] { new { message = new { tool_calls = calls } } } }),
+            configure: _ => handler.Json(path, done));
+        var result = await model.AssessAsync(_options, input, default);
+        Assert.Equal(2, result.ReadCount);
+        Assert.Equal(new HistoryRead("actions", 37, 81), history.Calls[0]);
+        Assert.Equal([21], history.Calls[1].Ids);
+        var first = Encoding.UTF8.GetString(handler.Requests[0].Body);
+        Assert.Contains("read_history", first);
+        Assert.DoesNotContain("older decision", first);
+        Assert.DoesNotContain("data:image/jpeg;base64,CQgH", first);
+        var messages = JsonNode.Parse(handler.Requests[1].Body)!["messages"]!.AsArray();
+        Assert.Equal("call0", messages[3]!["tool_call_id"]!.GetValue<string>());
+        Assert.Contains("\"wheel\":3", messages[3]!["content"]!.GetValue<string>());
+        Assert.Contains("data:image/jpeg;base64,CQgH", messages.Last()!.ToJsonString());
+        var next = await model.AssessAsync(_options, input with { Prefetch = result.NextRead }, default);
+        Assert.Equal(1, next.ReadCount);
+        Assert.Equal(15, history.Calls.Last().Count);
+        Assert.Contains("older decision", Encoding.UTF8.GetString(handler.Requests.Last().Body));
+    }
+
+    /// <summary>模型可完全不读取历史。工具接口不允许任意名称或路径。</summary>
+    [Fact]
+    public async Task ToolAccessIsOptionalAndWhitelisted()
+    {
+        var handler = new StubHandler();
+        using var http = new AdvisorHttp(handler);
+        var model = new AdvisorModel(http);
+        var history = new History();
+        var input = new AdvisorInput("game", "goal", [1], [], history);
+        var answer = """{"state":"waiting","objective":"x","evidence":"y","plan":"z","outcome":"unknown"}""";
+        handler.Json("/v1/chat/completions", JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = answer } } } }));
+        Assert.Equal(0, (await model.AssessAsync(_options, input, default)).ReadCount);
+        handler.Json("/v1/chat/completions", """{"choices":[{"message":{"tool_calls":[{"id":"x","function":{"name":"read_file","arguments":"{}"}}]}}]}""");
+        await Assert.ThrowsAsync<JsonException>(() => model.AssessAsync(_options, input, default));
+        Assert.Empty(history.Calls);
+    }
+
     /// <summary>兼容聊天接口，直接复用 JPEG 字节，测试连接只能用合成图。</summary>
     [Fact]
     public async Task VisionUsesConfiguredApiAndUnmodifiedFrame()
@@ -32,7 +104,7 @@ public sealed class AdvisorApiTests
         Assert.Contains("data:image/png", Encoding.UTF8.GetString(handler.Requests.Single().Body));
         var content = """{"state":"progress","objective":"room","evidence":"door","plan":"open","outcome":"unknown"}""";
         handler.Json("/v1/chat/completions", JsonSerializer.Serialize(new { choices = new[] { new { message = new { content } } } }));
-        var value = await model.AssessAsync(_options, new AdvisorInput("game", "goal", [1, 2, 3], [], [], []), default);
+        var value = await model.AssessAsync(_options, new AdvisorInput("game", "goal", [1, 2, 3], []), default);
         Assert.Equal("room", value.Objective);
         var request = handler.Requests.Last();
         Assert.Equal("Bearer test-only", request.Headers["Authorization"]);

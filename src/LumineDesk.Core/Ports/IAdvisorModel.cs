@@ -12,17 +12,18 @@ public interface IAdvisorModel
     Task<bool> ProbeAsync(SupervisorSettings options, CancellationToken token);
 }
 
-/// <summary>单次观察的只读输入。图像只在内存中短暂共享。</summary>
-public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, string[] Actions,
-    ProgressNote[] Recent, GuideSource[] Sources);
+/// <summary>单次观察的只读输入。预读范围来自模型上一次明确返回的请求。</summary>
+public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, GuideSource[] Sources,
+    IAdvisorHistory? History = null, HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, bool SearchEnabled = false);
 
 /// <summary>视觉模型判断的当前阶段、证据、下一步和可验证的结果。</summary>
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,
-    string Hint, string Expected, string Query, int[] Citations, string Outcome);
+    string Hint, string Expected, string Query, int[] Citations, string Outcome,
+    HistoryRead[]? NextRead = null, int ReadCount = 0);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
-    string Expected, string Outcome, string State);
+    string Expected, string Outcome, string State, double At = 0, int? FrameId = null, string? Run = null);
 
 /// <summary>待附加到本轮图像之后的单次提示。</summary>
 public sealed record AdvisorHint(string Text, bool Replan);
@@ -40,9 +41,9 @@ public interface IGuideSearch
 /// <summary>按任务隔离的进度摘要存储，调用方在后台线程访问。</summary>
 public interface ITaskMemory
 {
-    /// <summary>读取有限的历史。</summary>
+    /// <summary>恢复该任务已保存的观察及尝试。</summary>
     ProgressNote[] Load(string scope);
 
-    /// <summary>原子更新进度。</summary>
-    void Save(string scope, ProgressNote[] notes, CancellationToken token);
+    /// <summary>追加观察或按序号更新一条已有尝试。</summary>
+    void Append(string scope, int id, ProgressNote note, CancellationToken token);
 }

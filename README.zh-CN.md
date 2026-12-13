@@ -16,10 +16,12 @@ LumineDesk 是 Lumine2 的 Windows 桌面客户端，可以让 AI 协助推进�
 
 ## 智能任务助手（可选）
 
-打开「设置 → 智能任务助手」，填写兼容 Chat Completions 的 API 根地址（例如 `https://example.com/v1`）、密钥和视觉模型名。「测试连接」只发送合成图。启用后，观察、规划、停滞检测、纠偏和本地记忆共用一个开关。无需 Python 或中继插件。Lumine2 继续执行游戏操作。
+打开「设置 → 智能任务助手」，填写支持图片和原生工具调用、兼容 Chat Completions 的 API 根地址（例如 `https://example.com/v1`）、密钥和视觉模型名。「测试连接」只发送合成图。启用后，观察、规划、停滞检测、纠偏和本地记忆共用一个开关。无需 Python 或中继插件。Lumine2 继续执行游戏操作。
 
-- 助手默认关闭。开启后，模型服务会收到游戏窗口截图、目标、最近的动作摘要和任务记忆，可能产生费用。截图可能含玩家信息。密钥使用 Windows DPAPI 保护。进度摘要保存在 `User/Supervisor`，按游戏、目标、服务地址和模型隔离，每个目标最多保留 12 条。关闭助手后可以删除该目录来清空记忆。
-- 「联网搜索攻略」默认关闭。持续停滞时按需检索。可选 [Responses web_search](https://developers.openai.com/api/docs/guides/tools-web-search)、[Exa MCP](https://exa.ai/docs/reference/exa-mcp) 或[启用 JSON 的 SearXNG](https://docs.searxng.org/dev/search_api.html)（填写完整的 `/search` 地址）。独立检索只接收任务关键词。服务间不自动切换，搜索失败时继续视觉判断。资料由模型与新画面核对，至少两个不同主机的引用才可用于联网提示，结果仍可能有误。
+- 助手默认关闭。启用后，所选模型会收到当前游戏截图、任务和历史目录。模型通过 `read_history` 自行选择读取范围，也可用 `nextRead` 指定下次预读。客户端不会替模型判断循环次数。每页最多 96 条文字记录或 4 张图，可按编号提取或使用 `nextBefore` 继续翻页。助手面板显示累计读取页数。多轮调用会增加流量和费用。
+- 动作和决策可回查本次启用期间的记录，按编号对应 Lumine2 的决策文字、执行状态与按键、鼠标相对位移和滚轮切片。历史图仅在内存保留最近 64 MiB，超出范围会返回缺失编号。画面及记录可能含玩家信息。助手不会读取用户在其他窗口里的键鼠输入。停用、换模型或结束运行会释放本次查询缓存。
+- 观察和尝试记录按游戏、目标、服务地址和模型保存在 `User/Supervisor`，兼容旧版摘要。日志随使用增长，关闭助手后可删除该目录清空记忆。密钥由 Windows DPAPI 保护。
+- 「联网搜索攻略」默认关闭。由助手决定何时检索。可选 [Responses web_search](https://developers.openai.com/api/docs/guides/tools-web-search)、[Exa MCP](https://exa.ai/docs/reference/exa-mcp) 或[启用 JSON 的 SearXNG](https://docs.searxng.org/dev/search_api.html)（填写完整的 `/search` 地址）。独立检索只接收任务关键词。服务间不自动切换，搜索失败时继续视觉判断。资料交由模型与新画面核对，客户端检查引用编号。模型可自行选择来源，结论可能有误。
 - 在推理模式下，仅当 Lumine2 的 `/health` 明确返回 `advisor_replan_v1: true` 或 `advisor_text_v1: true` 时追加一次图后提示，前者还会请求立即重规划。其余服务只在设置面板展示建议。收到建议不代表任务已完成。已经注入服务端历史的提示不会因关掉助手而删除。
 - 运行时编辑连接信息会停用助手，确认后重新开启。请避免与其他纠偏中继同时使用。用户接管、失焦和停止会取消后台观察。完成判断不会停止主循环。
 
