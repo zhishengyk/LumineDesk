@@ -31,9 +31,9 @@ public sealed record ExecutedBatch(int Id, double At, double? End, IReadOnlyList
     string[]? ExtendedKeys = null, double? ExtensionMs = null, string[]? RetainedKeys = null,
     string[]? InterruptedFromPrevious = null);
 
-/// <summary>前一张参照图和两帧之间完整执行的输入。鼠标位移是操作量，不能换算成角色距离。</summary>
+/// <summary>前一张参照图和两帧之间完整执行的输入。滚轮格数分方向累计，鼠标位移不能换算成角色距离。</summary>
 public sealed record MotionComparison(HistoryFrame Earlier, double ElapsedSeconds, int CompletedBatches,
-    long MouseDx, long MouseDy, string[] Keys);
+    long MouseDx, long MouseDy, string[] Keys, long WheelUp = 0, long WheelDown = 0);
 
 /// <summary>游戏模型输出的决策文字，执行结果与计划分开表示。</summary>
 public sealed record DecisionRecord(int Id, double At, string Text, string Status);
@@ -44,9 +44,9 @@ public sealed record ObservationRecord(int Id, ProgressNote Note);
 /// <summary>历史图片只作为多模态输入发送，严禁写入摘要或重复序列化进文本。</summary>
 public sealed record HistoryFrame(int Id, double At, byte[] Jpeg);
 
-/// <summary>一次模型输入的触发帧和可用的后续对照帧。缺图时编号为空，不据此推测游戏结果。</summary>
+/// <summary>模型输入的触发帧和后续对照帧。仅滚轮查询附带本批次所查方向的格数，缺图时编号为空。</summary>
 public sealed record InteractionView(int ActionId, string Key, double StartedAt, double? FinishedAt,
-    int? BeforeFrameId, int? AfterFrameId);
+    int? BeforeFrameId, int? AfterFrameId, long? WheelClicks = null);
 
 /// <summary>只填充请求的表。编号未命中时返回空页和缺失列表。</summary>
 public sealed record HistoryPage(string Kind, int? NextBefore, int[] Missing, ExecutedBatch[]? Actions = null,

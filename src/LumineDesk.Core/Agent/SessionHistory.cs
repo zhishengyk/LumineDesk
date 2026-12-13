@@ -11,7 +11,11 @@ internal sealed class SessionHistory(long? imageBudget = null)
     private readonly object _gate = new();
     /// <summary>按观察编号提交的完整执行批次。</summary>
     private readonly List<ExecutedBatch> _actions = [];
-    /// <summary>每个模型按键和鼠标按钮最后出现的已执行批次，不含用户输入或未执行计划。</summary>
+    /// <summary>向上滚动的历史查询名，不参与执行。</summary>
+    private const string WheelUp = "WheelUp";
+    /// <summary>向下滚动的历史查询名，不参与执行。</summary>
+    private const string WheelDown = "WheelDown";
+    /// <summary>每个模型按键、鼠标按钮和滚轮方向最后出现的已执行批次，不含用户输入或未执行计划。</summary>
     private readonly Dictionary<string, int> _lastExecutedKeyFrame = new(StringComparer.Ordinal);
     /// <summary>只保留模型公开输出的决策字段，不复制完整请求与日志对象。</summary>
     private readonly List<DecisionRecord> _decisions = [];
@@ -170,7 +174,10 @@ internal sealed class SessionHistory(long? imageBudget = null)
                     record.GetDouble("action_finished_at_unix"), batch, held, extension?.GetDouble("duration_ms"),
                     retained, interrupted));
                 foreach (var slice in batch)
+                {
                     foreach (var key in slice.Keys) _lastExecutedKeyFrame[key] = index + 1;
+                    if (slice.Wheel != 0) _lastExecutedKeyFrame[slice.Wheel > 0 ? WheelUp : WheelDown] = index + 1;
+                }
                 if (held is not null && extension?.GetDouble("duration_ms") is > 0)
                     foreach (var key in held) _lastExecutedKeyFrame[key] = index + 1;
             }
@@ -218,7 +225,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
         }
         if (earlier is null) return null;
         var keys = new HashSet<string>(StringComparer.Ordinal);
-        long dx = 0, dy = 0;
+        long dx = 0, dy = 0, up = 0, down = 0;
         var count = 0;
         for (var i = _actions.Count - 1; i >= 0; i--)
         {
@@ -230,10 +237,12 @@ internal sealed class SessionHistory(long? imageBudget = null)
             {
                 dx += slice.Dx;
                 dy += slice.Dy;
+                if (slice.Wheel > 0) up += slice.Wheel;
+                else down -= slice.Wheel;
                 keys.UnionWith(slice.Keys);
             }
         }
-        return new(earlier, Math.Round(at - earlier.At, 3), count, dx, dy, keys.ToArray());
+        return new(earlier, Math.Round(at - earlier.At, 3), count, dx, dy, keys.ToArray(), up, down);
     }
 
     /// <summary>无需遍历整表即可取得可用范围。</summary>
@@ -297,10 +306,13 @@ internal sealed class SessionHistory(long? imageBudget = null)
         }
 
         /// <summary>只在助手请求时扫描已执行的输入。切片间和批次间真正保留的长按不重复算作新的交互。</summary>
-        private ExecutedBatch[] KeyPresses(string key)
+        private ExecutedBatch[] KeyPresses(string key, int direction)
         {
             List<ExecutedBatch> actions;
             lock (owner._gate) actions = owner._actions.GetRange(0, index.Actions.Count);
+            // 滚轮是离散增量，相邻批次不会延续按下状态。
+            if (direction != 0)
+                return actions.Where(row => row.Slices.Any(slice => Math.Sign(slice.Wheel) == direction)).ToArray();
             var presses = new List<ExecutedBatch>();
             var retained = false;
             var previous = 0;
@@ -324,7 +336,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
         }
 
         /// <summary>从本轮快照解出前后帧。原图已被淘汰、动作未结束或尚无连续后图时保留空值。</summary>
-        private HistoryPage Interactions(ExecutedBatch[] rows, string key, double delay, int? next, int[] missing)
+        private HistoryPage Interactions(ExecutedBatch[] rows, string key, int direction, double delay, int? next, int[] missing)
         {
             var pictures = new Dictionary<int, HistoryFrame>();
             var pairs = new List<InteractionView>();
@@ -361,7 +373,8 @@ internal sealed class SessionHistory(long? imageBudget = null)
                         }
                     }
                 }
-                pairs.Add(new(row.Id, key, row.At, row.End, first, last));
+                long? clicks = direction == 0 ? null : row.Slices.Sum(slice => Math.Max(0, direction * (long)slice.Wheel));
+                pairs.Add(new(row.Id, key, row.At, row.End, first, last, clicks));
             }
             return new("interactions", next, missing, Frames: pictures.Values.ToArray(), Interactions: pairs.ToArray());
         }
@@ -386,9 +399,11 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 var delay = request.AfterSeconds ?? 0;
                 if (string.IsNullOrEmpty(key) || !double.IsFinite(delay) || delay < 0)
                     throw new ArgumentException("Expected a key and a non-negative delay.");
-                var events = KeyPresses(key);
+                var direction = key.Equals(WheelUp, StringComparison.OrdinalIgnoreCase) ? 1 :
+                    key.Equals(WheelDown, StringComparison.OrdinalIgnoreCase) ? -1 : 0;
+                var events = KeyPresses(key, direction);
                 return Page(events.Length, i => events[i], e => e.Id,
-                    (rows, next, missing) => Interactions(rows, key, delay, next, missing));
+                    (rows, next, missing) => Interactions(rows, key, direction, delay, next, missing));
             }
             if (kind == "task_changes")
             {

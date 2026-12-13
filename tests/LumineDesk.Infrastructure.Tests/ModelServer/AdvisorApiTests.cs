@@ -111,6 +111,9 @@ public sealed class AdvisorApiTests
                 "frames" => new("frames", null, [], Frames: [new(21, 8, [9, 8, 7])]),
                 "interactions" when request.Key == "missing" => new("interactions", null, [22], Frames: [],
                     Interactions: [new(22, "missing", 8.1, 8.3, null, null)]),
+                "interactions" when request.Key == "WheelUp" => new("interactions", 20, [],
+                    Frames: [new(20, 7, [8]), new(21, 8, [9])],
+                    Interactions: [new(20, "WheelUp", 7.1, 7.3, 20, 21, WheelClicks: 3)]),
                 "interactions" => new("interactions", 20, [], Frames: [new(20, 7, [8]), new(21, 8, [9])],
                     Interactions: [new(20, "x", 7.1, 7.3, 20, 21)]),
                 "decisions" => new("decisions", null, [], Decisions: [new(21, 8, "older decision", "executed")]),
@@ -203,13 +206,15 @@ public sealed class AdvisorApiTests
     }
 
     /// <summary>按键查询仅发送所选历史帧，图片字节不写入工具的文字响应。</summary>
-    [Fact]
-    public async Task InteractionToolShowsImagesAlongsideTheCorrespondingAction()
+    [Theory]
+    [InlineData("x", "按下 x")]
+    [InlineData("WheelUp", "WheelUp 滚动 3 格")]
+    public async Task InteractionToolShowsImagesAlongsideTheCorrespondingAction(string key, string label)
     {
         var history = new History();
         var tools = new AdvisorTools(_options, new("game", "goal", [7], history));
         Assert.Contains("interactions", JsonSerializer.Serialize(tools.Schemas()));
-        var query = new HistoryRead("interactions", 1, Key: "x", AfterSeconds: .5);
+        var query = new HistoryRead("interactions", 1, Key: key, AfterSeconds: .5);
         var calls = new JsonArray(new JsonObject
         {
             ["id"] = "example", ["function"] = new JsonObject
@@ -227,8 +232,9 @@ public sealed class AdvisorApiTests
         Assert.DoesNotContain("base64", body.ToJsonString());
         Assert.DoesNotContain("jpeg", body.ToJsonString());
         Assert.Equal(2, reply[2]!["content"]!.AsArray().Count(p => p!["type"]!.ToString() == "image_url"));
-        Assert.Contains("操作 20 按下 x 前", reply[2]!["content"]![0]!["text"]!.GetValue<string>());
-        Assert.Contains("操作 20 按下 x 后", reply[2]!["content"]![2]!["text"]!.GetValue<string>());
+        if (key == "WheelUp") Assert.Equal(3, body["interactions"]![0]!["wheelClicks"]!.GetValue<int>());
+        Assert.Contains($"操作 20 {label} 前", reply[2]!["content"]![0]!["text"]!.GetValue<string>());
+        Assert.Contains($"操作 20 {label} 后", reply[2]!["content"]![2]!["text"]!.GetValue<string>());
     }
 
     /// <summary>等待参数需要用户许可和本轮能力。无参数或自动刷新绝不引发暂停，越权请求不调用取图等待。</summary>

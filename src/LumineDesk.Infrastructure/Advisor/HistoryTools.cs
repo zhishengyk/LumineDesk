@@ -16,7 +16,7 @@ internal sealed class HistoryTools(IAdvisorHistory history)
            "kind":{"type":"string","enum":["actions","decisions","observations","frames","task_changes","interactions"]},
            "find":{"type":"string","description":"For observations only. Look up a landmark, action or step in saved notes across runs for this goal. Literal substring, case insensitive."},
            "outcome":{"type":"string","description":"For observations only. Match the recorded result, e.g. success or failed. Combine with find to check earlier routes against the current view."},
-           "key":{"type":"string","description":"Required for interactions. Select a key or mouse button from lastExecutedKeyFrame. Returns earlier images before and after batches where Lumine pressed it, indexed by action id. Missing images mean no frame evidence."},
+           "key":{"type":"string","description":"Required for interactions. Use a key, mouse button, WheelUp or WheelDown from lastExecutedKeyFrame. Returns images before and after each matching batch by action id. wheelClicks counts ticks in the requested direction. Missing images mean no frame evidence."},
            "afterSeconds":{"type":"number","minimum":0,"description":"For interactions, compare with the first historical frame this many seconds after batch completion. Default 0. Does not wait or control the game."},
            "count":{"type":"integer","minimum":1,"description":"Number requested. Use before for older pages."},
            "before":{"type":"integer","minimum":1,"description":"Exclusive id bound, omit for newest."},
@@ -64,10 +64,14 @@ internal sealed class HistoryTools(IAdvisorHistory history)
             frames = page.Frames?.Select(f => new { f.Id, f.At }),
         }, Json);
         // 多次交互可以共用同一帧。图片只发送一次，每张图旁列出它对应的全部操作及先后关系。
-        var roles = page.Interactions?.SelectMany(row => new[]
+        var roles = page.Interactions?.SelectMany(row =>
         {
-            (Id: row.BeforeFrameId, Text: $"操作 {row.ActionId} 按下 {row.Key} 前"),
-            (Id: row.AfterFrameId, Text: $"操作 {row.ActionId} 按下 {row.Key} 后"),
+            var action = row.WheelClicks is { } clicks ? $"{row.Key} 滚动 {clicks} 格" : $"按下 {row.Key}";
+            return new[]
+            {
+                (Id: row.BeforeFrameId, Text: $"操作 {row.ActionId} {action} 前"),
+                (Id: row.AfterFrameId, Text: $"操作 {row.ActionId} {action} 后"),
+            };
         }).ToLookup(item => item.Id, item => item.Text);
         foreach (var f in frames)
         {

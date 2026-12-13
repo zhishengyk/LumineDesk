@@ -43,7 +43,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         if (history?.Comparison is not { } pair) return;
         var details = JsonSerializer.Serialize(new
         {
-            earlierFrame = pair.Earlier.Id, pair.ElapsedSeconds, pair.CompletedBatches, pair.MouseDx, pair.MouseDy, pair.Keys,
+            earlierFrame = pair.Earlier.Id, pair.ElapsedSeconds, pair.CompletedBatches, pair.MouseDx, pair.MouseDy,
+            pair.WheelUp, pair.WheelDown, pair.Keys,
         }, Json);
         content.Add(new { type = "text", text = "较早画面，随后是当前画面。期间已完成的输入 " + details });
         content.Add(HistoryTools.Image(pair.Earlier.Jpeg));
@@ -69,7 +70,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         content.Add(new
         {
             type = "text",
-            text = "上轮至今已执行（按键→最后帧）" + JsonSerializer.Serialize(recent, Json) +
+            text = "上轮至今已执行（按键或滚轮方向→最后帧）" + JsonSerializer.Serialize(recent, Json) +
                 "。若当前画面提示的键已按过，先用 read_history(kind=interactions,key,count,afterSeconds) 查该键交互前后。已生效就接着做下一步。",
         });
     }

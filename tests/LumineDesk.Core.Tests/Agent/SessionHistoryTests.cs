@@ -50,6 +50,39 @@ public sealed class SessionHistoryTests
         Assert.Null(history.Snapshot([], 9, 1, 11.9).Comparison);
     }
 
+    /// <summary>滚轮分方向检索，连续滚动不按长按去重，正反向不会互相抵消，丢弃批次不计入。</summary>
+    [Fact]
+    public void WheelDirectionAndClicksUseOnlyExecutedSlices()
+    {
+        var history = new SessionHistory(100);
+        for (var i = 0; i < 4; i++)
+        {
+            var at = 10 + i * .25;
+            history.Capture(i, at, [(byte)i]);
+            if (i == 3) break;
+            history.Started(i, [new ActionSlice(0, 0, 2, []), new ActionSlice(0, 0, i == 0 ? -3 : 1, [])]);
+            history.Commit(new JsonObject
+            {
+                ["observation_index"] = i, ["action_status"] = i == 2 ? "discarded" : "executed",
+                ["action_started_at_unix"] = at, ["action_finished_at_unix"] = at + .2,
+            });
+        }
+        var view = history.Snapshot([], 4, 1, 10.75);
+        Assert.Equal(2, view.Index.LastExecutedKeyFrame!["WheelUp"]);
+        Assert.Equal(1, view.Index.LastExecutedKeyFrame["WheelDown"]);
+        var pair = Assert.IsType<MotionComparison>(view.Comparison);
+        Assert.Equal((5L, 3L), (pair.WheelUp, pair.WheelDown));
+        Assert.Empty(pair.Keys);
+        var up = view.Read(new("interactions", 2, Key: " wheelUP ")).Interactions!;
+        Assert.Equal(new long?[] { 3, 2 }, up.Select(row => row.WheelClicks));
+        Assert.Equal(2, up[0].BeforeFrameId);
+        Assert.Equal(3, up[0].AfterFrameId);
+        var down = Assert.Single(view.Read(new("interactions", 3, Key: "WheelDown")).Interactions!);
+        Assert.Equal(3L, down.WheelClicks);
+        Assert.Equal(1, down.BeforeFrameId);
+        Assert.Equal(2, down.AfterFrameId);
+    }
+
     /// <summary>保留和释放在历史动作中有区别，丢弃批次不伪造相邻交接。</summary>
     [Fact]
     public void TracksBreakOnlyForConfirmedReleaseBetweenAdjacentHolds()
