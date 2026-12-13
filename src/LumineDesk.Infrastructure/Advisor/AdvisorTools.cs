@@ -74,10 +74,10 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         {"type":"function","function":{"name":"send_to_lumine",
         "description":"Finish this turn and submit your own in-game message to Lumine2 after the image. Call alone. A plan, observation or taskUpdate does not ask Lumine2 to act. Delivery depends on the current scene and service capability.",
         "parameters":{"type":"object","properties":{
-          "message":{"type":"string","minLength":1},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
+          "message":{"type":"string","minLength":1,"description":"Brief next action for the current scene and its visible result."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
           "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
-            "properties":{"task":{"type":"string","description":"Parent task, step and destination. Empty to clear on completion."},
+            "properties":{"task":{"type":"string","description":"Confirmed task and current step shown in game. Put strategies in plan. Empty to clear on completion."},
             "prerequisite":{"type":"string","description":"Separate blocking requirement and its current step. Empty when resolved."},
             "reason":{"type":"string","description":"Evidence for the change."}},
             "required":["task","reason"],"additionalProperties":false},

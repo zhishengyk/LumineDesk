@@ -11,6 +11,8 @@ internal sealed class SessionHistory(long? imageBudget = null)
     private readonly object _gate = new();
     /// <summary>按观察编号提交的完整执行批次。</summary>
     private readonly List<ExecutedBatch> _actions = [];
+    /// <summary>每个模型按键和鼠标按钮最后出现的已执行批次，不含用户输入或未执行计划。</summary>
+    private readonly Dictionary<string, int> _lastExecutedKeyFrame = new(StringComparer.Ordinal);
     /// <summary>只保留模型公开输出的决策字段，不复制完整请求与日志对象。</summary>
     private readonly List<DecisionRecord> _decisions = [];
     /// <summary>复用已编码的 JPEG，按字节淘汰最早的帧。</summary>
@@ -108,6 +110,10 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 }
                 _actions.Add(new(index + 1, record.GetDouble("action_started_at_unix") ?? at,
                     record.GetDouble("action_finished_at_unix"), batch, held, extension?.GetDouble("duration_ms")));
+                foreach (var slice in batch)
+                    foreach (var key in slice.Keys) _lastExecutedKeyFrame[key] = index + 1;
+                if (held is not null && extension?.GetDouble("duration_ms") is > 0)
+                    foreach (var key in held) _lastExecutedKeyFrame[key] = index + 1;
             }
 
             if (!string.IsNullOrWhiteSpace(thought))
@@ -125,7 +131,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
             var frames = _frames.Where(f => f.Id < currentFrame).ToArray();
             var index = new HistoryIndex(Run, Range(_actions, item => item.Id), Range(_decisions, item => item.Id),
                 new(notes.Count, notes.Count == 0 ? null : 1, notes.Count == 0 ? null : notes.Count),
-                Range(frames, item => item.Id));
+                Range(frames, item => item.Id), new Dictionary<string, int>(_lastExecutedKeyFrame, StringComparer.Ordinal));
             return new View(this, index, notes, frames);
         }
     }

@@ -36,6 +36,8 @@ public sealed class SessionHistoryTests
         var view = journal.Snapshot(notes, 138);
         Add(journal, 138);
         Assert.Equal(137, view.Index.Actions.Count);
+        Assert.Equal(137, view.Index.LastExecutedKeyFrame!["f"]);
+        Assert.Equal(137, view.Index.LastExecutedKeyFrame["mouse1"]);
         var latest = view.Read(new("actions", 23)).Actions!;
         Assert.Equal(23, latest.Length);
         Assert.Equal(137, latest[0].Id);
@@ -72,6 +74,26 @@ public sealed class SessionHistoryTests
         Assert.Throws<ArgumentException>(() => view.Read(new("settings", 1)));
         Assert.Throws<ArgumentException>(() => view.Read(new("frames", -1)));
         Assert.Empty(new SessionHistory().Snapshot([], 8).Read(new("actions", 8)).Actions!);
+    }
+
+    /// <summary>口头声称的操作、未执行的切片和中断都不能伪造按键记录。</summary>
+    [Fact]
+    public void KeyIndexOnlyReportsCommittedInput()
+    {
+        var history = new SessionHistory();
+        Add(history, 1, "discarded");
+        Add(history, 2, "interrupted");
+        history.Started(2, [new ActionSlice(0, 0, 0, ["f"])]);
+        history.Commit(JsonNode.Parse("""
+            {"observation_index":2,"action_status":"executed","thought":"I pressed F","action_continuity":{
+              "executed_frames":[[[0,0,0],["w"]]],"extension":{"held_keys":["a"],"duration_ms":33}}}
+            """)!.AsObject());
+        var keys = history.Snapshot([], 4).Index.LastExecutedKeyFrame!;
+        Assert.Equal(2, keys.Count);
+        Assert.Equal(3, keys["w"]);
+        Assert.Equal(3, keys["a"]);
+        Assert.False(keys.ContainsKey("f"));
+        Assert.Empty(new SessionHistory().Snapshot([], 1).Index.LastExecutedKeyFrame!);
     }
 
     /// <summary>切换模型时不接收旧请求的迟到结果。自适应交接采用实际切片。</summary>

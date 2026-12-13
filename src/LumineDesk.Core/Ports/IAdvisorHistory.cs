@@ -17,7 +17,7 @@ public sealed record HistoryRead(string Kind, int Count, int? Before = null, int
 
 /// <summary>同一次运行中，帧、动作和决策共用编号。观察跨运行独立编号。</summary>
 public sealed record HistoryIndex(string Run, HistoryRange Actions, HistoryRange Decisions,
-    HistoryRange Observations, HistoryRange Frames);
+    HistoryRange Observations, HistoryRange Frames, IReadOnlyDictionary<string, int>? LastExecutedKeyFrame = null);
 
 /// <summary>历史表可能稀疏，不假设连续编号。</summary>
 public sealed record HistoryRange(int Count, int? First, int? Last);
