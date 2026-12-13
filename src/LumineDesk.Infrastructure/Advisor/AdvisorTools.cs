@@ -60,7 +60,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
 
     /// <summary>显式提供观察起点和跨度，原图是否可查由 trackedTaskFrameId 单独表示。</summary>
     internal object? TaskStart(double at) => input.TaskStart is { } start
-        ? new { start.FrameId, start.Evidence, elapsedSeconds = Math.Max(0, at - start.At) } : null;
+        ? new { start.FrameId, evidence = CompactNotes ? null : start.Evidence, elapsedSeconds = Math.Max(0, at - start.At) } : null;
 
     /// <summary>仅记录允许落盘的工具参数、来源与状态。</summary>
     internal void Log(string kind, object data) =>
@@ -321,7 +321,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             comparisonFrame = input.History?.Comparison?.Earlier.Id, comparisonSeconds = input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
-            hasStepMemory = input.StepMemory is not null, input.StepDeliveries,
+            hasStepMemory = input.StepMemory is not null, input.StepDeliveries, stepPassages = StepPassages?.Length ?? 0,
             previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
@@ -472,7 +472,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId,
             comparisonFrame = view.History.Comparison?.Earlier.Id, comparisonSeconds = view.History.Comparison?.ElapsedSeconds });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
-            keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At), view.ClosestEarlierView,
+            keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At),
+            closestEarlierView = EarlierSummary(view.ClosestEarlierView),
             newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
         AppendComparison(images, view.History);
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });

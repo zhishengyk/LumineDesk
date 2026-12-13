@@ -288,7 +288,12 @@ internal sealed class SupervisorWorker
         if (result.StepMemory is { } memory)
             _stepMemory = string.IsNullOrWhiteSpace(memory) ? null : memory.Trim();
         if (trackedTask.Length == 0 || result.State == "complete") _stepMemory = null;
-        _lastStepSearch = result.Lookup ?? (trackedTask == input.TrackedTask ? _lastStepSearch : null);
+        _lastStepSearch = result.Lookup ?? (trackedTask == input.TrackedTask &&
+            History.Prerequisite == input.Prerequisite ? _lastStepSearch : null);
+        // 检索期间可能已换步。只有与实际追踪文字相同的小节可以留在下一次观察里。
+        if (_lastStepSearch?.Passages is not null && (trackedTask.Length == 0 ||
+            result.State == "complete" || !string.Equals(trackedTask, _lastStepSearch.StepText, StringComparison.Ordinal)))
+            _lastStepSearch = _lastStepSearch with { Passages = null };
         _previousSiteMatch = result.State == "complete" ? null : result.Lookup?.Match ?? _previousSiteMatch;
         _guideReference = result.State == "complete" || result.TaskUpdate is { Task: var task } && string.IsNullOrWhiteSpace(task)
             ? null : result.GuideReference;

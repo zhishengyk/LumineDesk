@@ -114,7 +114,7 @@ public sealed class SupervisorTests
     public async Task SearchHistoryFollowsCurrentStep()
     {
         var site = new SiteMatch("Door", "Town", "stepText", 2);
-        var lookup = new GuideLookup("public guide", "gate", 5, 0, false, Match: site);
+        var lookup = new GuideLookup("public guide", "Gate", 5, 0, false, Match: site, Passages: [new("Door", "Bell", true)]);
         var fake = new Replay();
         var worker = new SupervisorWorker(fake.Context(true), fake.Options);
         try

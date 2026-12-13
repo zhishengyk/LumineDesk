@@ -146,6 +146,31 @@ public sealed class AdvisorApiTests
         }
     }
 
+    /// <summary>同一步的资料贴近当前帧，过去的文字由助手选择调阅。仍能看到回执状态与计时。</summary>
+    [Fact]
+    public async Task CommunityPassagesAreOnlyPrefilledForTheAssistant()
+    {
+        _options.Provider = SearchProvider.Community;
+        var handler = new StubHandler().Json("/v1/chat/completions", """{"choices":[{"message":{"content":"{}"}}]}""");
+        using var http = new AdvisorHttp(handler);
+        var note = new ProgressNote("old", "old guess", "old plan", "old advice", "old expected", "failed", "attempt", FrameId: 17);
+        var lookup = new GuideLookup("Trip", "Open gate", 1, 1, false, Passages: [new("Trip", "Test the bell", true)]);
+        var input = new AdvisorInput("game", "goal", [1], new History(), At: 21, Search: new GuideSearch(http),
+            TrackedTask: "Open gate", LastDelivery: note, LastStepSearch: lookup, TaskStart: new(3, 5, "old guess"));
+        var assessment = await new AdvisorModel(http).AssessAsync(_options, input, default);
+        var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        var content = request["messages"]![1]!["content"]!.AsArray();
+        var first = JsonNode.Parse(content[0]!["text"]!.GetValue<string>())!;
+        Assert.Equal(17, first["lastDelivery"]!["frameId"]!.GetValue<int>());
+        Assert.Equal("failed", first["lastDelivery"]!["outcome"]!.GetValue<string>());
+        Assert.Equal(16, first["taskStart"]!["elapsedSeconds"]!.GetValue<int>());
+        Assert.DoesNotContain("old guess", content.ToJsonString());
+        Assert.DoesNotContain("old advice", content.ToJsonString());
+        Assert.Contains("Test the bell", content[^2]!["text"]!.GetValue<string>());
+        Assert.Contains("read_history", request["tools"]!.ToJsonString());
+        Assert.Empty(assessment.Hint);
+    }
+
     /// <summary>来源画面淘汰后仍可比较当前与开始时的真实时间和文字。重新取图按最新时间计算。</summary>
     [Fact]
     public async Task CurrentAndRefreshedFramesShowElapsedTimeAfterImageEviction()

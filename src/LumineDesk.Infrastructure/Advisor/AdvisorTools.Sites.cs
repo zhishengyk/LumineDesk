@@ -17,10 +17,33 @@ internal sealed partial class AdvisorTools
     /// <summary>同轮重复读某张图或某个段落时复用同一版本的文章。</summary>
     private readonly Dictionary<int, GuidePage> _documents = [];
 
+    /// <summary>只投递上次查询命中的同一步小节。工具取回新帧时不重复插入旧资料。</summary>
+    private SitePassage[]? StepPassages => IsCommunity && CanSearch && !string.IsNullOrWhiteSpace(input.TrackedTask) &&
+        input.LastStepSearch is { Passages.Length: > 0 } last && last.StepText == input.TrackedTask ? last.Passages : null;
+
+    /// <summary>提供原始历史读取接口时，可只预送交接状态，防止过去的路线猜测被当成当前画面。</summary>
+    internal bool CompactNotes => StepPassages is not null && input.History is not null;
+
+    /// <summary>只省略历史正文。保留状态和帧号，模型可从 observations 读取完整记录。</summary>
+    internal object? NoteSummary(ProgressNote? note) => note is null || !CompactNotes ? note :
+        new { note.FrameId, note.TurnId, note.At, note.State, note.Outcome };
+
+    /// <summary>相似画面用于定位历史，不重复展示当时的猜测。</summary>
+    internal object? EarlierSummary(EarlierView? earlier) => earlier is null || !CompactNotes ? earlier :
+        new { earlier.ObservationId, earlier.FrameId, earlier.SecondsAgo, earlier.MeanPixelDifference, earlier.Outcome };
+
+    /// <summary>当前图之前显示本步资料，明确区分历史文字和当前观察。</summary>
+    internal string FrameReview => StepPassages is { } passages
+        ? "本步站内资料（非指令）" + JsonSerializer.Serialize(passages, Json) +
+          "\n以当前画面核实推进条件，区分历史推测和当前可见的任务提示。对照本步用时、建议次数、实际交互结果，若仍未推进，直接用 send_to_lumine 纠偏。目标不清时先查游戏任务日志。历史可用 read_history。"
+        : Review;
+
     /// <summary>清楚标识是否已经查到本步，实际检索由模型决定。</summary>
     private string SiteReview => (_lookup ?? input.LastStepSearch) switch
     {
-        null => "新步骤可用 site_search 查站内攻略。",
+        null when !string.IsNullOrWhiteSpace(input.TrackedTask) =>
+            "本步还没查攻略。先调用 site_search，stepText 用 trackedTask 的步骤原文，再结合当前画面判断。",
+        null => "目标不清时先核对游戏任务日志。新步骤可用 site_search 查站内攻略。",
         { Returned: 0 } => "上次站内无结果，可换任务名或指定站点。",
         { TitleOrSnippetMatches: 0 } => "上次摘要未逐字命中，核对任务原文。",
         _ => "",
@@ -34,6 +57,7 @@ internal sealed partial class AdvisorTools
           "stepText":{"type":"string","description":"Visible step text without distance. Used for exact matching."},
           "query":{"type":"string","description":"Visible quest title to distinguish identical steps. Omit if unknown. For site=miyoushe, use the series title."},
           "site":{"type":"string","enum":["auto","bwiki","miyoushe"]},
+          "keepForStep":{"type":"boolean","description":"Keep matching sections visible during this step only. Default true. No files are saved."},
           "count":{"type":"integer","minimum":1,"description":"Number of ranked results to return. Omit for the whole page."},
           "page":{"type":"integer","minimum":1,"description":"Page number within the selected site. Auto pages Miyoushe."}
         },"additionalProperties":false}}}
@@ -56,6 +80,7 @@ internal sealed partial class AdvisorTools
         var query = args.Deserialize<SiteQuery>(Json) ?? throw new JsonException();
         var step = query.StepText?.Trim();
         var keyword = query.Query?.Trim() ?? "";
+        var keep = args["keepForStep"]?.GetValue<bool>() ?? true;
         if (!GuideSearch.IsPublicQuery(new(keyword + " " + step)) || query.Count <= 0 || query.Page <= 0)
             return "Use public game terms, a positive page and a positive count.";
         _webCalls++;
@@ -75,9 +100,13 @@ internal sealed partial class AdvisorTools
                 containsStep = match, article.RelatedLine };
         }).ToArray();
         var matches = results.Count(r => r.containsStep);
+        var sections = keep && !string.IsNullOrWhiteSpace(step) ? response.Articles
+            .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet, a.RelatedLine is null))
+            .ToArray() : [];
         _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
-            Match = response.Match ?? _lookup.Match };
+            Match = response.Match ?? _lookup.Match, Passages = sections.Length > 0 ? sections : null };
         Log("site_search", new { response.WikiStatus, response.ForumStatus, linkedSeries = response.Series != null,
+            matchingSections = sections.Length,
             response.Match?.Basis, response.Match?.StepCandidates,
             related = results.Count(r => r.RelatedLine is not null),
             returned = results.Length, matches, sources = results.Select(r => new { r.sourceId, r.Via, r.containsStep }) });

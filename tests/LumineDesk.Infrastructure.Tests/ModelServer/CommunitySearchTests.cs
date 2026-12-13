@@ -114,6 +114,29 @@ public sealed class CommunitySearchTests
         finally { folder.Delete(true); }
     }
 
+    /// <summary>命中小节只用于当前步骤。模型可关闭沿用，换步、关闭搜索与普通序列化均不携带原文。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MatchedSectionIsOnlyVisibleOnTheSameStep(bool keep)
+    {
+        var handler = Responses();
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http), TrackedTask: "查看石门");
+        var tools = new AdvisorTools(_settings, input);
+        Assert.Contains("本步还没查", tools.FrameReview);
+        await tools.RespondAsync(Tool("site_search", new { stepText = "查看石门", keepForStep = keep }), [], default);
+        var lookup = tools.Finish(new()).Lookup!;
+        Assert.Equal(keep, lookup.Passages is { Length: 1 });
+        Assert.DoesNotContain("先看指示灯", JsonSerializer.Serialize(lookup, AdvisorTools.Json));
+        var next = input with { LastStepSearch = lookup };
+        Assert.Equal(keep, new AdvisorTools(_settings, next).FrameReview.Contains("先看指示灯"));
+        Assert.DoesNotContain("先看指示灯", new AdvisorTools(_settings, next with { TrackedTask = "离开" }).FrameReview);
+        _settings.SearchEnabled = false;
+        Assert.DoesNotContain("先看指示灯", new AdvisorTools(_settings, next).FrameReview);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
     /// <summary>不同章节有同名步骤时采用模型给出的任务名，避免默认选错第一个词条。</summary>
     [Fact]
     public async Task QuestNameDisambiguatesSharedSteps()

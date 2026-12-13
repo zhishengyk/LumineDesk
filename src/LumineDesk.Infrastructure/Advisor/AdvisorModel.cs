@@ -80,10 +80,12 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         var text = JsonSerializer.Serialize(new
         {
             input.Game, input.Goal, input.TrackedTask, input.FrameId, input.At, input.CanAppend, input.CanReplan,
-            input.Prerequisite, input.TrackedTaskFrameId, input.SessionReference, input.NewDecisions, input.PreviousObservation, input.LastDelivery,
+            input.Prerequisite, input.TrackedTaskFrameId, input.SessionReference, input.NewDecisions,
+            previousObservation = tools.NoteSummary(input.PreviousObservation), lastDelivery = tools.NoteSummary(input.LastDelivery),
             keysSinceDelivery = tools.KeysSinceDelivery(input.History), taskStart = tools.TaskStart(input.At),
             input.StepMemory, input.StepDeliveries,
-            input.LastFailedAttempt, input.ClosestEarlierView, input.WaitRemainingSeconds,
+            lastFailedAttempt = tools.NoteSummary(input.LastFailedAttempt),
+            closestEarlierView = tools.EarlierSummary(input.ClosestEarlierView), input.WaitRemainingSeconds,
             history = input.History?.Index,
             searchProvider = tools.CanSearch ? options.Provider.ToString() : null,
             lastStepSearch = tools.CanSearch ? input.LastStepSearch : null,
@@ -92,7 +94,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         var content = new List<object> { new { type = "text", text } };
         tools.Prefetch(content);
         AdvisorTools.AppendComparison(content, input.History);
-        content.Add(new { type = "text", text = tools.Review + "\nCurrent frame:" });
+        content.Add(new { type = "text", text = tools.FrameReview + "\nCurrent frame:" });
         content.Add(HistoryTools.Image(input.Jpeg));
         var messages = new List<object>
         {

@@ -30,13 +30,13 @@ internal static class ForumArticle
         if (raw.Length == 0 && preview.Length == 0) return null;
         var snippet = Section(raw, label);
         var related = snippet is null ? RelatedLine(raw, label) : null;
-        snippet ??= related is null ? preview : Section(raw, related) ?? preview;
-        var source = new GuideSource(title, "https://www.miyoushe.com/ys/article/" + id, snippet, "Miyoushe");
+        if (related is not null) snippet = Section(raw, related);
+        var source = new GuideSource(title, "https://www.miyoushe.com/ys/article/" + id, snippet ?? preview, "Miyoushe");
         return new(source, ct =>
         {
             ct.ThrowIfCancellationRequested();
             return Task.FromResult(new GuidePage(raw.Length > 0 ? raw : preview, figures.ToArray()));
-        }, related);
+        }, related, snippet is not null && snippet != raw);
 
         // 米游社将折叠标题和内容各编码成一个富文本数组，旧帖可能只有备用纯文本。
         void Append(string json, bool allowFold)

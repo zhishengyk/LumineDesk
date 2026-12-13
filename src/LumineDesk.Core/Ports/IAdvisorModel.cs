@@ -27,7 +27,11 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
 /// <summary>助手本步最近发出的公开查询。可选的本地编号只关联助手明确检索的步骤原文。</summary>
 public sealed record GuideLookup(string Query, string? StepText, int? Returned, int? TitleOrSnippetMatches,
     bool SavedOnly, string? LibraryEntryId = null,
-    [property: System.Text.Json.Serialization.JsonIgnore] SiteMatch? Match = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] SiteMatch? Match = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] SitePassage[]? Passages = null);
+
+/// <summary>仅供助手在同一步比对画面与站内小节。没有页面、来源编号、读图权限或跨局存储。</summary>
+public sealed record SitePassage(string Title, string Text, bool Exact);
 
 /// <summary>相似历史画面的文字索引与已送达的建议。亮度差越小越相似，不证明处于同一场景。</summary>
 public sealed record EarlierView(int ObservationId, int? FrameId, double SecondsAgo, double MeanPixelDifference,
@@ -94,7 +98,7 @@ public sealed record SiteMatch(string Title, string? Series, string Basis, int S
 
 /// <summary>仅限当次观察的文章。正文可由站点查询自带，也可按助手要求再读取。</summary>
 public sealed record SiteArticle(GuideSource Source, Func<CancellationToken, Task<GuidePage>> Read,
-    string? RelatedLine = null);
+    string? RelatedLine = null, bool HasSection = false);
 
 /// <summary>各站状态分别返回，保留另一站已经获得的结果。</summary>
 public sealed record SiteResults(SiteArticle[] Articles, string WikiStatus, string ForumStatus, SiteMatch? Match)
