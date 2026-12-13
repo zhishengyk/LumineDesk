@@ -9,7 +9,8 @@ namespace LumineDesk.Infrastructure.Advisor;
 internal static class ForumArticle
 {
     /// <summary>同一帖子内用图片编号关联图床地址，不把推荐、作者信息或评论当作正文。</summary>
-    internal static SiteArticle? Parse(JsonElement hit, string label, Func<string, string, GuideFigure?> figure)
+    internal static SiteArticle? Parse(JsonElement hit, string label, Func<string, string, GuideFigure?> figure,
+        bool matchTerms = false)
     {
         var post = hit.GetProperty("post");
         var id = Field(post, "post_id");
@@ -33,6 +34,7 @@ internal static class ForumArticle
         if (raw.Length == 0 && preview.Length == 0) return null;
         var snippet = Section(raw, label, out var numbered);
         var related = snippet is null ? RelatedLine(raw, label) : null;
+        if (matchTerms && snippet is null && related is null) related = TopicLine(raw, title, label);
         if (related is not null) snippet = Section(raw, related, out numbered);
         var hasSection = snippet is not null && snippet != raw;
         // 插图位置来自实际的富文本操作，正文中手写的「图号」不会授予读取权限。
@@ -122,6 +124,23 @@ internal static class ForumArticle
     private static string Field(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) &&
         value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Array ? value.ToString() : "";
+
+    /// <summary>专题多词查询优先定位正文中同时包含全部关键词的原行，其次允许标题补全地点等背景词。</summary>
+    private static string? TopicLine(string body, string title, string query)
+    {
+        var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (terms.Length < 2) return null;
+        var required = terms.Where(word => !title.Contains(word, StringComparison.OrdinalIgnoreCase)).ToArray();
+        string? candidate = null;
+        foreach (var part in body.AsSpan().EnumerateLines())
+        {
+            var line = part.Trim().ToString();
+            if (terms.All(word => line.Contains(word, StringComparison.OrdinalIgnoreCase))) return line;
+            if (candidate is null && required.Length > 0 &&
+                required.All(word => line.Contains(word, StringComparison.OrdinalIgnoreCase))) candidate = line;
+        }
+        return candidate;
+    }
 
     /// <summary>先忽略排版差异。较长的小标题允许一个非数字的字不同，仍提供原行让模型自行核实。</summary>
     private static string? RelatedLine(string text, string label)

@@ -76,7 +76,7 @@ internal sealed class CommunitySearch(AdvisorHttp http)
                     token.ThrowIfCancellationRequested();
                     try
                     {
-                        var forum = await ForumAsync(game, keyword, label, page, token).ConfigureAwait(false);
+                        var forum = await ForumAsync(game, keyword, label, page, step.Length == 0, token).ConfigureAwait(false);
                         articles.AddRange(forum);
                     }
                     catch (Exception ex) when (Recoverable(ex, token)) { failures++; }
@@ -182,7 +182,8 @@ internal sealed class CommunitySearch(AdvisorHttp http)
     }
 
     /// <summary>米游社搜索响应已包含折叠文章的富文本，读图文无需再次请求动态网页。</summary>
-    private async Task<SiteArticle[]> ForumAsync(string game, string query, string label, int page, CancellationToken token)
+    private async Task<SiteArticle[]> ForumAsync(string game, string query, string label, int page, bool matchTerms,
+        CancellationToken token)
     {
         var url = $"https://bbs-api.miyoushe.com/post/wapi/searchPosts?gids={game}&keyword=" +
             Uri.EscapeDataString(query) + "&size=20&page=" + page;
@@ -194,7 +195,7 @@ internal sealed class CommunitySearch(AdvisorHttp http)
             token.ThrowIfCancellationRequested();
             try
             {
-                var article = ForumArticle.Parse(hit, label, (url, caption) => Figure(url, caption, true));
+                var article = ForumArticle.Parse(hit, label, (url, caption) => Figure(url, caption, true), matchTerms);
                 if (article is not null) articles.Add(article);
             }
             catch (Exception ex) when (Recoverable(ex, token)) { /* 跳过单条格式不支持的帖子。 */ }

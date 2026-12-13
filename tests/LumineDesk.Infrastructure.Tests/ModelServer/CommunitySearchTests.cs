@@ -115,6 +115,42 @@ public sealed class CommunitySearchTests
         finally { folder.Delete(true); }
     }
 
+    /// <summary>专题命中依据本轮可见标题与摘要。部分匹配时保留原结果，是否再搜仍由模型选择。</summary>
+    [Theory]
+    [InlineData("路线 查看石门", 1)]
+    [InlineData("路线　查看石门", 1)]
+    [InlineData("长路 查看石门", 0)]
+    [InlineData("长路", 0)]
+    public async Task TopicCoverageCountsTermsWithoutRetryingOrHidingArticles(string phrase, int expected)
+    {
+        var handler = Responses();
+        using var http = new AdvisorHttp(handler);
+        var tools = new AdvisorTools(_settings, new("game", "goal", [1], Search: new GuideSearch(http)));
+        var messages = new List<object>();
+        await tools.RespondAsync(Tool("site_search", new { topic = phrase }), messages, default);
+        var reply = JsonNode.Parse(JsonSerializer.Serialize(messages.Last()))!["content"]!.GetValue<string>();
+        var result = JsonNode.Parse(reply)!;
+        var hit = Assert.Single(result["results"]!.AsArray());
+        if (expected > 0) Assert.Contains("查看石门", hit!["snippet"]!.GetValue<string>());
+        Assert.Equal(expected, result["topicMatches"]!.GetValue<int>());
+        Assert.Equal(expected == 0, result["review"] is not null);
+        Assert.Contains("keyword=" + phrase, Uri.UnescapeDataString(Assert.Single(handler.Requests).Uri.Query));
+        Assert.Null(tools.Finish(new()).Lookup);
+    }
+
+    /// <summary>原文检索不能把分散在文章标题和正文里的词识别为任务步骤。</summary>
+    [Fact]
+    public async Task StepSearchDoesNotAssembleAnObjectiveFromSeparateTerms()
+    {
+        var handler = Responses();
+        using var http = new AdvisorHttp(handler);
+        var response = await new GuideSearch(http).QuerySitesAsync(_settings, new(null, "路线 查看石门", "miyoushe"), default);
+        var hit = Assert.Single(response.Articles);
+        Assert.False(hit.HasSection);
+        Assert.Null(hit.RelatedLine);
+        Assert.Equal("简介", hit.Source.Snippet);
+    }
+
     /// <summary>额外查地图只发送公开关键词，可看到图片数量，原步骤与它的资料不被覆盖。</summary>
     [Fact]
     public async Task TopicLookupDoesNotReplaceTheActiveStep()

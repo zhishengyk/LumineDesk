@@ -73,8 +73,8 @@ internal sealed partial class AdvisorTools
             var figures = passages.Any(p => p.Figures is { Count: > 0 })
                 ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
-                "\n以实际落点或界面变化核实进展，画面重叠不代表到达。" + figures +
-                "重复受阻可用 site_search 的 topic 查具体障碍。";
+                "\n用界面原文和实际落点核实进展，画面重叠不代表到达。" + figures +
+                "受阻先用 site_search(topic) 核对操作对象的实际标识。宜搜「具体目标名+动词」，去掉游戏名、上级地名和修饰语。";
         }
     }
 
@@ -98,7 +98,7 @@ internal sealed partial class AdvisorTools
         "description":"Live guide lookup using public game terms. Provide stepText and optional quest title to find both quest and series guides, or use topic alone for a specific obstacle without replacing the current step. Site can be bwiki or miyoushe.",
         "parameters":{"type":"object","properties":{
           "stepText":{"type":"string","description":"Visible step text without distance. Used for exact matching."},
-          "topic":{"type":"string","description":"Separate live keyword search for a location, map, route or mechanic. Overrides stepText and query. Defaults to Miyoushe when configured. Open an article or its figures with site_read."},
+          "topic":{"type":"string","description":"Short lookup independent of the step. Use the target name followed by the verb. Omit broader places or other keywords. Overrides stepText and query. Defaults to Miyoushe when configured."},
           "query":{"type":"string","description":"Visible quest title to distinguish identical steps. Omit if unknown. For site=miyoushe, use the series title."},
           "site":{"type":"string","enum":["auto","bwiki","miyoushe"]},
           "keepForStep":{"type":"boolean","description":"Keep matching sections visible during this step only. Default true. No files are saved."},
@@ -156,6 +156,11 @@ internal sealed partial class AdvisorTools
                 hasFollowing = article.Following is not null };
         }).ToArray();
         var matches = results.Count(r => r.containsStep);
+        // 站点可能只命中一部分词。只统计模型看到的标题和摘要，不据此过滤、改写关键词或发起新查询。
+        var terms = topic?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        int? topicMatches = terms is { Length: > 0 } ? results.Count(r => terms.All(word =>
+            r.Title.Contains(word, StringComparison.OrdinalIgnoreCase) ||
+            r.Snippet.Contains(word, StringComparison.OrdinalIgnoreCase))) : null;
         var sections = keep && !string.IsNullOrWhiteSpace(step) ? response.Articles
             .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet,
                 a.RelatedLine is null, a.SectionFigures, Following: a.Following))
@@ -164,15 +169,17 @@ internal sealed partial class AdvisorTools
             _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
                 Match = response.Match ?? _lookup.Match, Passages = sections.Length > 0 ? sections : null };
         Log("site_search", new { response.WikiStatus, response.ForumStatus, isTopic, linkedSeries = response.Series != null,
-            matchingSections = sections.Length,
+            matchingSections = sections.Length, topicMatches,
             sectionImages = sections.Sum(s => s.Figures?.Count ?? 0),
             response.Match?.Basis, response.Match?.StepCandidates,
             related = results.Count(r => r.RelatedLine is not null),
             returned = results.Length, matches, sources = results.Select(r => new { r.sourceId, r.Via, r.containsStep }) });
-        return JsonSerializer.Serialize(new { response.WikiStatus, response.ForumStatus, response.Series,
+        return JsonSerializer.Serialize(new { response.WikiStatus, response.ForumStatus, response.Series, topicMatches,
             wikiTitle = response.Match?.Title, response.Match?.Basis, response.Match?.StepCandidates,
-            review = response.Match is { StepCandidates: > 1 }
-                ? "Several pages share this step. Check the quest title or use query to select a different one." : null,
+            review = topicMatches == 0 && (response.ForumStatus is "ok" or "empty" || response.WikiStatus is "ok" or "empty")
+                ? "标题和摘要未命中全部关键词。可缩短为目标名和动词，省略上级地点。"
+                : response.Match is { StepCandidates: > 1 }
+                    ? "Several pages share this step. Check the quest title or use query to select a different one." : null,
             results }, Json);
     }
 
