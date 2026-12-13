@@ -80,14 +80,22 @@ internal sealed class SessionHistory(long? imageBudget = null)
         }
     }
 
+    /// <summary>高负载阈值前优先沿用原预算。余量较少时按实际剩余内存缩减，耗尽时只保留当前帧。</summary>
+    internal static long FrameBudget(long threshold, long load, long total, int currentBytes)
+    {
+        var headroom = Math.Max(0, Math.Min(threshold, total) - load);
+        var free = Math.Max(0, total - load);
+        return Math.Max(currentBytes, Math.Max(headroom / 32, free / 128));
+    }
+
     /// <summary>记录模型输入图，与动作及决策统一为一开始的编号。</summary>
     internal void Capture(int index, double at, byte[] jpeg)
     {
         if (index < 0 || jpeg.Length == 0) return;
         // 按 .NET 最近报告的内存余量动态收缩。仅回放测试传入固定预算。
         var memory = GC.GetGCMemoryInfo();
-        var headroom = Math.Max(0, memory.HighMemoryLoadThresholdBytes - memory.MemoryLoadBytes);
-        var budget = imageBudget ?? Math.Max(jpeg.Length, headroom / 32);
+        var budget = imageBudget ?? FrameBudget(memory.HighMemoryLoadThresholdBytes, memory.MemoryLoadBytes,
+            memory.TotalAvailableMemoryBytes, jpeg.Length);
         if (jpeg.Length > budget) return;
         lock (_gate)
         {

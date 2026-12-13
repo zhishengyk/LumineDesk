@@ -99,6 +99,35 @@ public sealed class SessionHistoryTests
         Assert.Null(history.TaskStart);
     }
 
+    /// <summary>未到高负载时沿用原预算，接近阈值平滑缩小，完全耗尽时仍能保存本帧。</summary>
+    [Theory]
+    [InlineData(6400, 160)]
+    [InlineData(11392, 11)]
+    [InlineData(11520, 10)]
+    [InlineData(11776, 8)]
+    [InlineData(12800, 2)]
+    [InlineData(13000, 2)]
+    public void FrameBudgetTracksRemainingMemory(long load, long expected)
+    {
+        Assert.Equal(expected, SessionHistory.FrameBudget(11520, load, 12800, 2));
+    }
+
+    /// <summary>高负载阈值处仍能同时回看点击前后画面，当前图片不计入历史结果。</summary>
+    [Fact]
+    public void FrameHistoryRemainsReadableAtTheHighLoadThreshold()
+    {
+        const long mib = 1024 * 1024;
+        const int bytes = 80 * 1024;
+        var budget = SessionHistory.FrameBudget(14400 * mib, 14400 * mib, 16000 * mib, bytes);
+        var history = new SessionHistory(budget);
+        for (var i = 0; i < 20; i++) history.Capture(i, i * 0.2, new byte[bytes]);
+        var view = history.Snapshot([], 20, 1, 3.8);
+        Assert.NotNull(view.Comparison);
+        Assert.Equal(19, view.Index.Frames.Count);
+        var page = view.Read(new("frames", 10));
+        Assert.Equal(Enumerable.Range(10, 10).Reverse(), page.Frames!.Select(f => f.Id));
+    }
+
     /// <summary>预算很小时优先保存当前帧，丢弃不可回看的引用，仍保留目标文字。</summary>
     [Fact]
     public void LatestFrameTakesPriorityOverTaskImageWhenMemoryIsTight()

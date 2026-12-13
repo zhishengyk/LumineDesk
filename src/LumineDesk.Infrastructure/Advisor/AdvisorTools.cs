@@ -330,6 +330,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             content.Add(PublicImage(saved.Image));
         }
         Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
+            historyFrames = input.History?.Index.Frames.Count,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
