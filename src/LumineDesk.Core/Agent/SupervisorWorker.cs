@@ -291,7 +291,7 @@ internal sealed class SupervisorWorker
         _lastStepSearch = result.Lookup ?? (trackedTask == input.TrackedTask &&
             History.Prerequisite == input.Prerequisite ? _lastStepSearch : null);
         // 检索期间可能已换步。只有与实际追踪文字相同的小节可以留在下一次观察里。
-        if (_lastStepSearch?.Passages is not null && (trackedTask.Length == 0 ||
+        if (_lastStepSearch?.Passages is not null && (trackedTask.Length == 0 || History.Prerequisite != input.Prerequisite ||
             result.State == "complete" || !string.Equals(trackedTask, _lastStepSearch.StepText, StringComparison.Ordinal)))
             _lastStepSearch = _lastStepSearch with { Passages = null };
         _previousSiteMatch = result.State == "complete" ? null : result.Lookup?.Match ?? _previousSiteMatch;

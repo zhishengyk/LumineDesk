@@ -32,7 +32,8 @@ public sealed record GuideLookup(string Query, string? StepText, int? Returned, 
 
 /// <summary>仅供助手在同一步比对当前画面和命中段落。配图只保留本节可信读取能力，图片字节不跨轮。</summary>
 public sealed record SitePassage(string Title, string Text, bool Exact,
-    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyDictionary<int, GuideFigure>? Figures = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyDictionary<int, GuideFigure>? Figures = null,
+    IReadOnlyDictionary<int, int>? ImageReads = null);
 
 /// <summary>相似历史画面的文字索引与已送达的建议。亮度差越小越相似，不证明处于同一场景。</summary>
 public sealed record EarlierView(int ObservationId, int? FrameId, double SecondsAgo, double MeanPixelDifference,
@@ -100,7 +101,8 @@ public sealed record SiteMatch(string Title, string? Series, string Basis, int S
 /// <summary>仅限当次观察的文章。正文可由站点查询自带，也可按助手要求再读取。</summary>
 public sealed record SiteArticle(GuideSource Source, Func<CancellationToken, Task<GuidePage>> Read,
     string? RelatedLine = null, bool HasSection = false,
-    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyDictionary<int, GuideFigure>? SectionFigures = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyDictionary<int, GuideFigure>? SectionFigures = null,
+    int? FigureCount = null);
 
 /// <summary>各站状态分别返回，保留另一站已经获得的结果。</summary>
 public sealed record SiteResults(SiteArticle[] Articles, string WikiStatus, string ForumStatus, SiteMatch? Match)

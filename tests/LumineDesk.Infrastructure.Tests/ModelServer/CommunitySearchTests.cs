@@ -114,6 +114,33 @@ public sealed class CommunitySearchTests
         finally { folder.Delete(true); }
     }
 
+    /// <summary>额外查地图只发送公开关键词，可看到图片数量，原步骤与它的资料不被覆盖。</summary>
+    [Fact]
+    public async Task TopicLookupDoesNotReplaceTheActiveStep()
+    {
+        var handler = Responses();
+        using var http = new AdvisorHttp(handler);
+        var input = new AdvisorInput("game", "goal", [1], Search: new GuideSearch(http), TrackedTask: "查看石门");
+        var tools = new AdvisorTools(_settings, input);
+        await tools.RespondAsync(Tool("site_search", new { stepText = "查看石门" }), [], default);
+        var messages = new List<object>();
+        await tools.RespondAsync(Tool("site_search", new { topic = " 小镇地图 ", stepText = "查看石门", query = "无关" }),
+            messages, default);
+        var reply = JsonNode.Parse(JsonSerializer.Serialize(messages.Last()))!["content"]!.GetValue<string>();
+        var item = Assert.Single(JsonNode.Parse(reply)!["results"]!.AsArray());
+        Assert.Equal(1, item!["figureCount"]!.GetValue<int>());
+        var request = handler.Requests.Last();
+        Assert.Equal("bbs-api.miyoushe.com", request.Uri.Host);
+        Assert.Contains("keyword=小镇地图", Uri.UnescapeDataString(request.Uri.Query));
+        Assert.DoesNotContain("查看石门", Uri.UnescapeDataString(request.Uri.Query));
+        Assert.False(request.Headers.ContainsKey("Authorization"));
+        await tools.RespondAsync(Tool("site_search", new { topic = "https://unknown.example/" }), [], default);
+        Assert.Equal(4, handler.Requests.Count);
+        var lookup = tools.Finish(new()).Lookup!;
+        Assert.Equal("查看石门", lookup.StepText);
+        Assert.Contains("先看指示灯", Assert.Single(lookup.Passages!).Text);
+    }
+
     /// <summary>命中小节只用于当前步骤。模型可关闭沿用，换步、关闭搜索与普通序列化均不携带原文。</summary>
     [Theory]
     [InlineData(true)]
@@ -170,11 +197,16 @@ public sealed class CommunitySearchTests
         var read = Tool("site_read", new { sectionId = 1, imageId = 2 });
         await tools.RespondAsync(read, messages, default);
         Assert.Contains("data:image/png;base64,AQID", JsonSerializer.Serialize(messages));
+        await tools.RespondAsync(read, [], default);
+        var lookup = tools.Finish(new()).Lookup!;
+        Assert.Equal(2, Assert.Single(lookup.Passages!).ImageReads![2]);
+        Assert.Null(passage.ImageReads);
+        Assert.Contains("\"imageReads\":{\"2\":2}", new AdvisorTools(_settings, input with { LastStepSearch = lookup }).FrameReview);
         Assert.Null(tools.Finish(new()).GuideReference);
         await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 1 }), [], default);
         await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 3 }), [], default);
         await new AdvisorTools(_settings, input with { TrackedTask = "回去" }).RespondAsync(read, [], default);
-        Assert.Equal(1, reads);
+        Assert.Equal(2, reads);
     }
 
     /// <summary>不同章节有同名步骤时采用模型给出的任务名，避免默认选错第一个词条。</summary>

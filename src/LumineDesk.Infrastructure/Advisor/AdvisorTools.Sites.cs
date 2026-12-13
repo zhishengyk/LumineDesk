@@ -17,6 +17,9 @@ internal sealed partial class AdvisorTools
     /// <summary>同轮重复读某张图或某个段落时复用同一版本的文章。</summary>
     private readonly Dictionary<int, GuidePage> _documents = [];
 
+    /// <summary>图片读取计数随本步收据返回，不修改输入快照。新步骤查询优先。</summary>
+    private GuideLookup? _viewedPassages;
+
     /// <summary>只投递上次查询命中的同一步小节。工具取回新帧时不重复插入旧资料。</summary>
     private SitePassage[]? StepPassages => IsCommunity && CanSearch && !string.IsNullOrWhiteSpace(input.TrackedTask) &&
         input.LastStepSearch is { Passages.Length: > 0 } last && last.StepText == input.TrackedTask ? last.Passages : null;
@@ -40,13 +43,13 @@ internal sealed partial class AdvisorTools
             if (StepPassages is not { } passages) return Review;
             var entries = passages.Select((p, i) => new
             {
-                sectionId = i + 1, p.Title, p.Text, p.Exact, imageIds = p.Figures?.Keys,
+                sectionId = i + 1, p.Title, p.Text, p.Exact, imageIds = p.Figures?.Keys, p.ImageReads,
             });
             var figures = passages.Any(p => p.Figures is { Count: > 0 })
-                ? "位置或操作不清时，先用 site_read(sectionId,imageId) 对照配图。" : "";
+                ? "用 site_read(sectionId,imageId) 对照配图，imageReads 是已读次数。" : "";
             return "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
                 "\n以当前画面核实推进条件，区分历史推测和当前可见的任务提示。" + figures +
-                "对照本步用时、建议次数和交互结果。无进展时用 send_to_lumine 纠偏。目标不清时先查游戏任务日志。历史可用 read_history。";
+                "反复无进展时用 site_search 的 topic 查具体障碍（如地名加地图），用 read_history 核对点击时画面，再用 send_to_lumine 纠偏。";
         }
     }
 
@@ -64,9 +67,10 @@ internal sealed partial class AdvisorTools
     /// <summary>无 URL 参数。自动联查或按站点查询时可指定返回数及页码。</summary>
     private static readonly JsonNode SiteSearch = JsonNode.Parse("""
         {"type":"function","function":{"name":"site_search",
-        "description":"Live anonymous guide lookup. Use public game terms only. Provide stepText or query. Auto finds the BWIKI series for a step and searches Miyoushe posts for it. To search one site explicitly use bwiki or miyoushe. Links and player information are not accepted.",
+        "description":"Live guide lookup using public game terms. Provide a stepText and optional quest title to find series guides, or use topic alone for a specific obstacle without replacing the current step. Site can be bwiki or miyoushe.",
         "parameters":{"type":"object","properties":{
           "stepText":{"type":"string","description":"Visible step text without distance. Used for exact matching."},
+          "topic":{"type":"string","description":"Separate live keyword search for a location, map, route or mechanic. Overrides stepText and query. Defaults to Miyoushe when configured. Open an article or its figures with site_read."},
           "query":{"type":"string","description":"Visible quest title to distinguish identical steps. Omit if unknown. For site=miyoushe, use the series title."},
           "site":{"type":"string","enum":["auto","bwiki","miyoushe"]},
           "keepForStep":{"type":"boolean","description":"Keep matching sections visible during this step only. Default true. No files are saved."},
@@ -90,14 +94,25 @@ internal sealed partial class AdvisorTools
     private async Task<string> SearchSitesAsync(JsonObject args, CancellationToken token)
     {
         var query = args.Deserialize<SiteQuery>(Json) ?? throw new JsonException();
+        var topic = args["topic"]?.GetValue<string>()?.Trim();
+        var isTopic = !string.IsNullOrEmpty(topic);
+        if (isTopic)
+        {
+            var site = query.Site is null or "auto"
+                ? string.IsNullOrWhiteSpace(settings.ForumGameId) ? "bwiki" : "miyoushe" : query.Site;
+            query = query with { Query = topic, StepText = null, Site = site };
+        }
         var step = query.StepText?.Trim();
         var keyword = query.Query?.Trim() ?? "";
         var keep = args["keepForStep"]?.GetValue<bool>() ?? true;
         if (!GuideSearch.IsPublicQuery(new(keyword + " " + step)) || query.Count <= 0 || query.Page <= 0)
             return "Use public game terms, a positive page and a positive count.";
         _webCalls++;
-        _lookup = new(keyword, step, null, null, false, Match: _lookup?.Match);
-        query = query with { Previous = _lookup.Match ?? input.PreviousSiteMatch };
+        if (!isTopic)
+        {
+            _lookup = new(keyword, step, null, null, false, Match: _lookup?.Match);
+            query = query with { Previous = _lookup.Match ?? input.PreviousSiteMatch };
+        }
         var response = await input.Search!.QuerySitesAsync(settings, query, token).ConfigureAwait(false);
         var results = response.Articles.Select(article =>
         {
@@ -109,16 +124,17 @@ internal sealed partial class AdvisorTools
             var match = !string.IsNullOrWhiteSpace(step) && (source.Snippet.Contains(step, StringComparison.OrdinalIgnoreCase)
                 || source.Title.Contains(step, StringComparison.OrdinalIgnoreCase));
             return new { sourceId = id, source.Via, source.Title, source.Url, source.Snippet,
-                containsStep = match, article.RelatedLine, imageIds = article.SectionFigures?.Keys };
+                containsStep = match, article.RelatedLine, imageIds = article.SectionFigures?.Keys, article.FigureCount };
         }).ToArray();
         var matches = results.Count(r => r.containsStep);
         var sections = keep && !string.IsNullOrWhiteSpace(step) ? response.Articles
             .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet,
                 a.RelatedLine is null, a.SectionFigures))
             .ToArray() : [];
-        _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
-            Match = response.Match ?? _lookup.Match, Passages = sections.Length > 0 ? sections : null };
-        Log("site_search", new { response.WikiStatus, response.ForumStatus, linkedSeries = response.Series != null,
+        if (!isTopic && _lookup is not null)
+            _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
+                Match = response.Match ?? _lookup.Match, Passages = sections.Length > 0 ? sections : null };
+        Log("site_search", new { response.WikiStatus, response.ForumStatus, isTopic, linkedSeries = response.Series != null,
             matchingSections = sections.Length,
             sectionImages = sections.Sum(s => s.Figures?.Count ?? 0),
             response.Match?.Basis, response.Match?.StepCandidates,
@@ -144,6 +160,11 @@ internal sealed partial class AdvisorTools
                 return "Use a listed sectionId and imageId from the current frame, or a sourceId after a new search.";
             _webCalls++;
             var photo = await selected.Read(token).ConfigureAwait(false);
+            var updated = (_viewedPassages?.Passages ?? passages).ToArray();
+            var counts = updated[slot - 1].ImageReads is { } prior ? new Dictionary<int, int>(prior) : [];
+            counts[figure] = counts.GetValueOrDefault(figure) + 1;
+            updated[slot - 1] = updated[slot - 1] with { ImageReads = counts };
+            _viewedPassages = input.LastStepSearch! with { Passages = updated };
             images.Add(new { type = "text", text = $"Public guide image (sectionId {slot}, imageId {figure}):" });
             images.Add(PublicImage(photo));
             Log("image_read", new { call = _webCalls, sectionId = slot, imageId = figure, photo.MediaType,

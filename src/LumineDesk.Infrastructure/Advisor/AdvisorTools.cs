@@ -377,7 +377,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
-            Lookup: _lookup, StepMemory: value.StepMemory);
+            Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -392,7 +392,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         return new("waiting", input.TrackedTask, "", reason, "", "", "unknown",
             ReadCount: _priorReads + (_history?.Reads ?? 0), Replan: false, Sources: _sources.ToArray(),
             SearchCount: _webCalls + _localCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds, GuideReference: _reference,
-            Lookup: _lookup);
+            Lookup: _lookup ?? _viewedPassages);
     }
 
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>

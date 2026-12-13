@@ -47,7 +47,7 @@ internal static class ForumArticle
         {
             ct.ThrowIfCancellationRequested();
             return Task.FromResult(new GuidePage(raw.Length > 0 ? raw : preview, figures.ToArray()));
-        }, related, snippet is not null && snippet != raw, nearby);
+        }, related, snippet is not null && snippet != raw, nearby, figures.Count);
 
         // 米游社将折叠标题和内容各编码成一个富文本数组，旧帖可能只有备用纯文本。
         void Append(string json, bool allowFold)
