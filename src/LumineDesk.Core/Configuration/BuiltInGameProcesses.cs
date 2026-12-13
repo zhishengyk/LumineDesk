@@ -16,7 +16,7 @@ public static class BuiltInGameProcesses
         "Spider-Man2.exe", // 漫威蜘蛛侠 2。
         "YuanShen.exe", // 原神国服。
         "GenshinImpact.exe", // 原神国际服。
-        "Wow.exe", // 魔兽世界正式服。
+        "Wow.exe", // 魔兽世界正式服、无限服。
         "WowClassic.exe", // 魔兽世界怀旧服（含熊猫人之谜）。
 
         // 其他域内游戏，以及核心能力评测和正文中补充的游戏。

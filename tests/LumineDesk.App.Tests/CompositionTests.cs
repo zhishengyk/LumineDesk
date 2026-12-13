@@ -17,6 +17,7 @@ using LumineDesk.App.Views;
 using LumineDesk.Core.Application;
 using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
+using LumineDesk.Core.Prompts;
 using LumineDesk.Core.Protocol;
 using LumineDesk.Core.Telemetry;
 using Microsoft.Extensions.DependencyInjection;
@@ -92,6 +93,7 @@ public class CompositionTests
         provider.GetRequiredService<DiagnosticsWindow>();
 
         ExerciseConnectStep(provider, launcher);
+        ExerciseWarcraftPrompts(provider.GetRequiredService<IPromptRepository>());
         ExerciseWindowStep(launcher);
         ExerciseMainWindowLayout(provider, window, launcher);
         ExercisePrompts(provider, paths, launcher.Window);
@@ -198,13 +200,33 @@ public class CompositionTests
         Assert.Null(connect.Failure);
     }
 
+    /// <summary>确认随程序分发的两个魔兽正文能够与两种运行模式组合，并保留新的目标。</summary>
+    private static void ExerciseWarcraftPrompts(IPromptRepository prompts)
+    {
+        foreach (var game in new[] { "world_of_warcraft_cn", "world_of_warcraft_en" })
+        {
+            var body = prompts.GetGamePrompt(game);
+            Assert.Contains("World of Warcraft", body);
+            Assert.DoesNotContain("原神", body);
+            Assert.DoesNotContain("Genshin", body);
+            foreach (var mode in new[] { ModelMode.Instant, ModelMode.Reasoning })
+            {
+                var template = SystemPromptBuilder.Compose(body, prompts.GetModeEnding(mode, game));
+                var prompt = SystemPromptBuilder.Fill(template, "Check the quest log", 15);
+                Assert.Contains("Check the quest log", prompt);
+                Assert.DoesNotContain("<instruction>", prompt);
+                Assert.DoesNotContain("<history_rounds>", prompt);
+            }
+        }
+    }
+
     /// <summary>第 2 步：窗口列表、游戏匹配、不可用窗口的建议、任务编辑。</summary>
     private static void ExerciseWindowStep(LauncherViewModel launcher)
     {
         var step = launcher.Window;
 
         // 已知游戏排在前面；其他窗口默认折叠。
-        Assert.Equal(2, step.Windows.Count);
+        Assert.Equal(4, step.Windows.Count);
         Assert.All(step.Windows, item => Assert.True(item.IsKnownGame));
         Assert.Equal(1, step.OthersCount);
         Assert.Equal("其他窗口（1） ▸", step.OthersText);
@@ -225,7 +247,7 @@ public class CompositionTests
 
         // 不可用的窗口也能选中，但给出修复建议并禁用开始。
         step.ToggleOthersCommand.Execute(null);
-        Assert.Equal(3, step.Windows.Count);
+        Assert.Equal(5, step.Windows.Count);
         Assert.Equal("其他窗口（1） ▾", step.OthersText);
         var other = step.Windows.Single(item => !item.IsUsable);
         Assert.Equal("⚠ 1280×735", other.CheckText);
@@ -241,10 +263,21 @@ public class CompositionTests
         Assert.Equal("cyberpunk_2077_cn", step.SelectedGame);
         Assert.Equal("✓ 1920×1080", step.SelectedWindow!.CheckText);
         Assert.True(launcher.StartCommand.CanExecute(null));
+        // 中文界面自动选择中文提示词。手动改成英文后，同游戏的另一种客户端保留该选择。
+        step.SelectedWindow = step.Windows.Single(item => item.Info.ProcessName == "Wow.exe");
+        Assert.True(step.IsGameRecognized);
+        Assert.Equal("world_of_warcraft_cn", step.SelectedGame);
+        Assert.Equal("魔兽世界 · 中文", step.SelectedGameLabel);
+        Assert.Equal("推进当前追踪的任务，完成目标后交付任务。", step.Instruction);
+        step.SelectedGame = "world_of_warcraft_en";
+        step.SelectedWindow = step.Windows.Single(item => item.Info.ProcessName == "WowClassic.exe");
+        Assert.True(step.IsGameRecognized);
+        Assert.Equal("world_of_warcraft_en", step.SelectedGame);
+        Assert.Contains("tracked quest", step.Instruction);
         step.SelectedWindow = step.Windows.Single(item => item.Info.ProcessName == "YuanShen.exe");
         Assert.Equal("genshin_impact_cn", step.SelectedGame);
         step.ToggleOthersCommand.Execute(null);
-        Assert.Equal(2, step.Windows.Count);
+        Assert.Equal(4, step.Windows.Count);
 
         // 定时刷新不打断当前选择。
         step.RefreshWindows();

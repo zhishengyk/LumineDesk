@@ -432,7 +432,7 @@ public sealed partial class WindowStepViewModel : ObservableObject, IRecipient<G
         }
 
         var candidates = Games.Where(game => _settings.Current.Games.TryGetValue(game, out var profile)
-            && string.Equals(profile.ProcessName, value.Info.ProcessName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            && profile.MatchesProcess(value.Info.ProcessName)).ToArray();
         var suffix = _translator.Language == "zh-CN" ? "_cn" : "_en";
         var matched = candidates.FirstOrDefault(game => game == SelectedGame)
             ?? candidates.FirstOrDefault(game => game.EndsWith(suffix, StringComparison.Ordinal))
@@ -484,6 +484,11 @@ public sealed partial class WindowStepViewModel : ObservableObject, IRecipient<G
             {
                 names.Add(profile.ProcessName);
             }
+
+            if (profile.ProcessAliases is { } aliases)
+            {
+                names.UnionWith(aliases.Where(name => !string.IsNullOrWhiteSpace(name)));
+            }
         }
 
         if (_settings.Current.LastWindow?.ProcessName is { Length: > 0 } last)
@@ -506,15 +511,14 @@ public sealed partial class WindowStepViewModel : ObservableObject, IRecipient<G
         }
 
         var settings = _settings.Current;
-        var process = SelectedGame is not null && settings.Games.TryGetValue(SelectedGame, out var profile)
-            ? profile.ProcessName
-            : null;
-        bool Matches(WindowItem item, string? name) =>
-            !string.IsNullOrEmpty(name) && string.Equals(item.Info.ProcessName, name, StringComparison.OrdinalIgnoreCase);
+        var profile = SelectedGame is null ? null : settings.Games.GetValueOrDefault(SelectedGame);
+        bool IsLastWindow(WindowItem item) =>
+            settings.LastWindow?.ProcessName is { Length: > 0 } name
+            && string.Equals(item.Info.ProcessName, name, StringComparison.OrdinalIgnoreCase);
 
-        var preferred = _all.Where(item => Matches(item, settings.LastWindow?.ProcessName) || Matches(item, process))
+        var preferred = _all.Where(item => IsLastWindow(item) || profile?.MatchesProcess(item.Info.ProcessName) == true)
             .OrderBy(item => item.IsUsable ? 0 : 1)
-            .ThenBy(item => Matches(item, settings.LastWindow?.ProcessName) ? 0 : 1)
+            .ThenBy(item => IsLastWindow(item) ? 0 : 1)
             .FirstOrDefault();
         if (preferred is not null)
         {

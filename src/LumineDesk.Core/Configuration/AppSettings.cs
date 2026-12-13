@@ -53,13 +53,14 @@ public sealed class AppSettings
     /// <summary>界面语言代码（如 zh-CN、en-US），为 null 时跟随系统。</summary>
     public string? Language { get; set; }
 
-    /// <summary>原版 <c>config.json</c> 自带的游戏配置。</summary>
+    /// <summary>随内置游戏提示词提供的默认配置。</summary>
     public static Dictionary<string, GameProfileSettings> CreateDefaultGames()
     {
-        static GameProfileSettings Game(string instruction, string processName) => new()
+        static GameProfileSettings Game(string instruction, string processName, List<string>? aliases = null) => new()
         {
             Instruction = instruction,
             ProcessName = processName,
+            ProcessAliases = aliases,
             HandoffReleaseKeys = ["W", "A", "S", "D"],
         };
 
@@ -71,6 +72,8 @@ public sealed class AppSettings
             ["cyberpunk_2077_en"] = Game("Progress through the main storyline", "Cyberpunk2077.exe"),
             ["spider_man_2_cn"] = Game("推进游戏主线剧情", "Spider-Man2.exe"),
             ["spider_man_2_en"] = Game("Progress through the main storyline", "Spider-Man2.exe"),
+            ["world_of_warcraft_cn"] = Game("推进当前追踪的任务，完成目标后交付任务。", "Wow.exe", ["WowClassic.exe"]),
+            ["world_of_warcraft_en"] = Game("Progress the tracked quest and turn it in once its objectives are complete.", "Wow.exe", ["WowClassic.exe"]),
         };
     }
 }

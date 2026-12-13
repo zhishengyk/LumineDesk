@@ -5,6 +5,22 @@ namespace LumineDesk.Core.Tests.Configuration;
 /// <summary>配置解析与合并。</summary>
 public class ConfigurationTests
 {
+    /// <summary>仅匹配实际客户端进程，两个语言配置都支持多个版本。</summary>
+    [Theory]
+    [InlineData("world_of_warcraft_cn")]
+    [InlineData("world_of_warcraft_en")]
+    public void Warcraft_IdentifiesGameWindowsOnly(string game)
+    {
+        var profile = new AppSettings().Games[game];
+        Assert.True(profile.MatchesProcess("WOW.EXE"));
+        Assert.True(profile.MatchesProcess("WowClassic.exe"));
+        Assert.False(profile.MatchesProcess("World of Warcraft Launcher.exe"));
+        Assert.False(profile.MatchesProcess("Battle.net.exe"));
+        Assert.False(profile.MatchesProcess("Wow.exe.bak"));
+        Assert.False(profile.MatchesProcess(""));
+        Assert.False(new GameProfileSettings().MatchesProcess(""));
+    }
+
     /// <summary>帧尺寸解析，宽高上限 1920x1080。</summary>
     [Theory]
     [InlineData(null, 1280, 720)]
