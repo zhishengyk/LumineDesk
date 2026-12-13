@@ -46,6 +46,7 @@ public sealed class SessionHistoryTests
         Assert.Equal([2794], history.Snapshot([], 2955).Read(new("frames", 1, Ids: [2794])).Missing);
         history.Track(new("", "Finished"), default);
         Assert.Null(history.TrackedTaskFrameId);
+        Assert.Null(history.TaskStart);
     }
 
     /// <summary>预算很小时优先保存当前帧，丢弃不可回看的引用，仍保留目标文字。</summary>
@@ -55,9 +56,11 @@ public sealed class SessionHistoryTests
         var history = new SessionHistory(imageBudget: 2);
         var original = new HistoryFrame(1, 0, [10, 20]);
         history.Capture(0, 0, original.Jpeg);
-        history.Track(new("Start", "Journal"), default, source: original);
+        history.Track(new("Start", "Journal"), default, source: original, evidence: "Starting point");
         history.Capture(1, 1, [30, 40]);
         Assert.Null(history.TrackedTaskFrameId);
+        history.Track(new("Start", "Same"), default, source: new(2, 1, [30, 40]), evidence: "Now");
+        Assert.Equal(new TaskOrigin(1, 0, "Starting point"), history.TaskStart);
         Assert.Equal("Start", history.Track(null, default));
         Assert.Equal(2, Assert.Single(history.Snapshot([], 3).Read(new("frames", 3)).Frames!).Id);
     }

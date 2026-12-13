@@ -138,9 +138,32 @@ public sealed class AdvisorApiTests
         else
         {
             Assert.Null(keys!["previous"]);
-            Assert.Equal(45, keys["onDelivery"]!.GetValue<int>());
-            Assert.Equal(73, keys["later"]!.GetValue<int>());
+            Assert.Equal(45, keys["onDelivery"]!["lastExecutedFrameId"]!.GetValue<int>());
+            Assert.Equal(73, keys["later"]!["lastExecutedFrameId"]!.GetValue<int>());
         }
+    }
+
+    /// <summary>来源画面淘汰后仍可比较当前与开始时的真实时间和文字。重新取图按最新时间计算。</summary>
+    [Fact]
+    public async Task CurrentAndRefreshedFramesShowElapsedTimeAfterImageEviction()
+    {
+        const string chat = "/v1/chat/completions";
+        var handler = new StubHandler();
+        handler.Json(chat, """{"choices":[{"message":{"tool_calls":[{"id":"id1","type":"function","function":{"name":"current_frame","arguments":"{}"}}]}}]}""",
+            configure: _ => handler.Json(chat, """{"choices":[{"message":{"content":"{}"}}]}"""));
+        using var http = new AdvisorHttp(handler);
+        await new AdvisorModel(http).AssessAsync(_options,
+            new("game", "goal", [5], FrameId: 3453, At: 160, TrackedTask: "Approach marker",
+                Refresh: _ => Task.FromResult(new AdvisorView([6], 3592, 187, new History())),
+                TaskStart: new(3139, 100, "336 m")), default);
+        var request = JsonNode.Parse(handler.Requests.Last().Body)!;
+        var messages = request["messages"]!.AsArray();
+        var first = JsonNode.Parse(messages[1]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Null(first["trackedTaskFrameId"]);
+        Assert.Equal(3139, first["taskStart"]!["frameId"]!.GetValue<int>());
+        Assert.Equal("336 m", first["taskStart"]!["evidence"]!.GetValue<string>());
+        Assert.Equal(60, first["taskStart"]!["elapsedSeconds"]!.GetValue<double>());
+        Assert.Contains("\"elapsedSeconds\":87", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
     }
 
     /// <summary>参考资料作为观察数据交给助手，不取代原始目标或进入系统指令与工具日志。</summary>

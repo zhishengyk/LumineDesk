@@ -30,6 +30,10 @@ internal sealed class SessionHistory(long? imageBudget = null)
     private string _trackedTask = "";
     /// <summary>引入当前任务原文的观察帧，复用已有 JPEG，禁止同名复述覆盖它。</summary>
     private HistoryFrame? _taskFrame;
+    /// <summary>任务首次写入时保存的少量文字，用于回看起点，不保留像素。</summary>
+    private TaskOrigin? _taskStart;
+    /// <summary>图像预算紧张时仍可提供起点依据，重复汇报不修改记录。</summary>
+    internal TaskOrigin? TaskStart { get { lock (_gate) return _taskStart; } }
     /// <summary>最近一次采集的图片预算，任务来源帧和滚动历史合用。</summary>
     private long _frameBudget = imageBudget ?? long.MaxValue;
 
@@ -51,7 +55,8 @@ internal sealed class SessionHistory(long? imageBudget = null)
     internal string Prerequisite { get { lock (_gate) return _prerequisite; } }
 
     /// <summary>读取当前任务，或应用带依据的显式变更。普通建议和临时目标均不影响它。</summary>
-    internal string Track(TaskUpdate? update, CancellationToken token, int? reviewed = null, HistoryFrame? source = null)
+    internal string Track(TaskUpdate? update, CancellationToken token, int? reviewed = null, HistoryFrame? source = null,
+        string? evidence = null)
     {
         lock (_gate)
         {
@@ -63,6 +68,9 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 if (_trackedTask != task)
                 {
                     _trackedTask = task;
+                    _taskStart = task.Length > 0 && source is { Id: > 0 }
+                        ? new(source.Id, source.At, string.IsNullOrWhiteSpace(evidence) ? update.Reason : evidence)
+                        : null;
                     _taskFrame = task.Length > 0 && source is { Id: > 0, Jpeg.Length: > 0 } ? source : null;
                     TrimFrames();
                 }

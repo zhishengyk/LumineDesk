@@ -18,13 +18,17 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     internal const string Review = "区分对白、常驻界面和任务提示。目标偏离时可查 task_changes 和 trackedTaskFrameId 原图。";
 
     /// <summary>按实际交接帧过滤同局输入。包含携带建议的请求，不把此前的按键当作执行结果。</summary>
-    internal Dictionary<string, int>? KeysSinceDelivery(IAdvisorHistory? history)
+    internal object? KeysSinceDelivery(IAdvisorHistory? history)
     {
         if (input.LastDelivery is not { FrameId: > 0 } delivery || history is null ||
             delivery.Run != history.Index.Run) return null;
         return history.Index.LastExecutedKeyFrame?.Where(pair => pair.Value >= delivery.FrameId)
-            .ToDictionary(pair => pair.Key, pair => pair.Value);
+            .ToDictionary(pair => pair.Key, pair => new { lastExecutedFrameId = pair.Value });
     }
+
+    /// <summary>显式提供观察起点和跨度，原图是否可查由 trackedTaskFrameId 单独表示。</summary>
+    internal object? TaskStart(double at) => input.TaskStart is { } start
+        ? new { start.FrameId, start.Evidence, elapsedSeconds = Math.Max(0, at - start.At) } : null;
 
     /// <summary>仅记录允许落盘的工具参数、来源与状态。</summary>
     internal void Log(string kind, object data) =>
@@ -193,7 +197,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
-            hasSessionReference = !string.IsNullOrEmpty(input.SessionReference),
+            hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
             input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
@@ -332,7 +336,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         _history = new(view.History);
         Log("current_frame", new { view.At, decisions = delta?.Select(d => d.Id) });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, history = view.History.Index,
-            keysSinceDelivery = KeysSinceDelivery(view.History),
+            keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At),
             newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + Review });
         images.Add(HistoryTools.Image(view.Jpeg));

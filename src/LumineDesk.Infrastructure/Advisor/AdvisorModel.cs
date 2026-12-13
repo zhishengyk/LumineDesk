@@ -20,7 +20,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
         只观察时返回 JSON，按需填字段：
         {"state":"progress|blocked|waiting|unknown|complete","goalChange":"","objective":"","evidence":"","plan":"",
          "outcome":"success|failed|unknown","taskUpdate":{"task":"","prerequisite":"","reason":""}}
-        progress 或 complete 写明可见的目标变化 goalChange。outcome 的依据写入 evidence。nextRead 可预读历史，nextObservationSeconds 指定观察间隔。
+        对照 taskStart 和上轮画面，progress 或 complete 写明实际目标变化 goalChange。outcome 依据填 evidence。nextRead 预读历史，nextObservationSeconds 指定观察间隔。
         """;
 
     /// <summary>只向已启用搜索的助手说明检索和引用。</summary>
@@ -70,7 +70,8 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null) :
         {
             input.Game, input.Goal, input.TrackedTask, input.FrameId, input.At, input.CanAppend, input.CanReplan,
             input.Prerequisite, input.TrackedTaskFrameId, input.SessionReference, input.NewDecisions, input.PreviousObservation, input.LastDelivery,
-            keysSinceDelivery = tools.KeysSinceDelivery(input.History), input.LastFailedAttempt, input.WaitRemainingSeconds,
+            keysSinceDelivery = tools.KeysSinceDelivery(input.History), taskStart = tools.TaskStart(input.At),
+            input.LastFailedAttempt, input.WaitRemainingSeconds,
             history = input.History?.Index,
             searchProvider = tools.CanSearch ? options.Provider.ToString() : null,
         }, AdvisorTools.Json);
