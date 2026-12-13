@@ -59,6 +59,50 @@ public sealed class AdvisorApiTests
         }
     }
 
+    /// <summary>提交失败只回报已声明字段，既不交接也不复制原始参数。下一次调用仍能正常结束本轮。</summary>
+    [Theory]
+    [InlineData("record_observation", """{"taskUpdate":{"prerequisite":false,"reason":"private"}}""", "taskUpdate.prerequisite", "string")]
+    [InlineData("record_observation", """{"sessionMemory":{"private":"content"}}""", "sessionMemory", "string")]
+    [InlineData("send_to_lumine", """{"message":"private","sourceEvidence":[{"sourceId":{}}]}""", "sourceEvidence[].sourceId", "integer")]
+    [InlineData("send_to_lumine", """{"message":"private","sourceIds":["invalid"]}""", "sourceIds[]", "integer")]
+    [InlineData("send_to_lumine", """{"message":"private","unclosed":""", null, null)]
+    [InlineData("record_observation", """["private"]""", null, null)]
+    public async Task ReportErrorsOnlyExposeSchemaFields(string name, string arguments, string? field, string? expected)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var tools = new AdvisorTools(_options, new("demo", "goal", [7]), new AdvisorTrace(dir.FullName));
+            var messages = new List<object>();
+            var calls = new JsonArray(new JsonObject
+            {
+                ["id"] = "invalid", ["function"] = new JsonObject { ["name"] = name, ["arguments"] = arguments },
+            });
+            Assert.Null(await tools.RespondAsync(calls, messages, default));
+            var reply = JsonSerializer.SerializeToNode(messages.Last())!["content"]!.GetValue<string>();
+            var trace = File.ReadAllText(Assert.Single(dir.GetFiles("*.jsonl")).FullName);
+            Assert.Contains("Nothing recorded or sent", reply);
+            Assert.DoesNotContain("private", reply);
+            Assert.DoesNotContain("private", trace);
+            Assert.DoesNotContain("submitted", trace);
+            Assert.Contains("tool_error", trace);
+            if (field is null) Assert.Contains("valid JSON object", reply);
+            else
+            {
+                Assert.Contains(field, reply);
+                Assert.Contains(expected!, reply);
+                Assert.Contains(field, trace);
+                Assert.Contains(expected!, trace);
+            }
+            calls[0]!["function"]!["name"] = "record_observation";
+            calls[0]!["function"]!["arguments"] = """{"state":"progress","evidence":"arrived"}""";
+            var retry = await tools.RespondAsync(calls, messages, default);
+            Assert.Equal("arrived", retry!.Evidence);
+            Assert.Empty(retry.Hint);
+        }
+        finally { dir.Delete(true); }
+    }
+
     /// <summary>即时调用和预读都按模型要求筛选，但工具跟踪不保存检索片段或历史正文。</summary>
     [Fact]
     public async Task ObservationFilterReachesHistoryWithoutDuplicatingItInTrace()

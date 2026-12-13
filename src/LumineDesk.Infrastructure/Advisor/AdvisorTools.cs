@@ -438,16 +438,33 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             Lookup: _lookup ?? _viewedPassages);
     }
 
+    /// <summary>只从已发布的定义取字段名和类型。忽略数组下标、未声明的键和异常中的原始值。</summary>
+    private static (string? Field, string? Expected) ReportField(JsonNode schema, string? path)
+    {
+        if (path is null || !path.StartsWith("$.", StringComparison.Ordinal)) return default;
+        var names = new List<string>();
+        foreach (var part in path[2..].Split('.'))
+        {
+            var index = part.IndexOf('[');
+            var key = index < 0 ? part : part[..index];
+            if (schema["properties"]?[key] is not { } field) break;
+            var item = index >= 0 ? field["items"] : null;
+            names.Add(item is null ? key : key + "[]");
+            schema = item ?? field;
+        }
+        return names.Count == 0 ? default : (string.Join(".", names), schema["type"]?.GetValue<string>());
+    }
+
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>
     public async Task<Assessment?> RespondAsync(JsonArray calls, List<object> messages, CancellationToken token)
     {
-        var allowed = Schemas().Select(tool => tool["function"]!["name"]!.GetValue<string>()).ToHashSet();
+        var allowed = Schemas().Select(tool => tool["function"]!).ToDictionary(f => f["name"]!.GetValue<string>());
         var requests = calls.Select(call =>
         {
             var id = call?["id"]?.GetValue<string>();
             var name = call?["function"]?["name"]?.GetValue<string>();
             var arguments = call?["function"]?["arguments"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(id) || name is null || !allowed.Contains(name) || arguments is null)
+            if (string.IsNullOrEmpty(id) || name is null || !allowed.ContainsKey(name) || arguments is null)
                 throw new JsonException("Unknown tool");
             return new { id, type = "function", function = new { name, arguments } };
         }).ToArray();
@@ -491,6 +508,17 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             {
                 Log("page_unavailable", new { call = _webCalls, reason = "placeholder" });
                 content = "Only a loading placeholder was returned. No article text was read. Another source may have the full guide.";
+            }
+            catch (JsonException ex) when (!token.IsCancellationRequested &&
+                call.function.name is "record_observation" or "send_to_lumine")
+            {
+                var (field, expected) = ReportField(allowed[call.function.name]["parameters"]!, ex.Path);
+                Log("tool_error", new { tool = call.function.name, error = nameof(JsonException), field, expected,
+                    stage = ex.Path is null ? "parse" : "report" });
+                var problem = field is not null && expected is not null
+                    ? $"Expected {field} to be of type {expected}."
+                    : "Use a valid JSON object matching the tool schema.";
+                content = $"{problem} Nothing recorded or sent. Correct the arguments and retry.";
             }
             catch (Exception ex) when (!token.IsCancellationRequested && ex is JsonException or
                 ArgumentException or InvalidOperationException or HttpRequestException or NotSupportedException or TaskCanceledException)
