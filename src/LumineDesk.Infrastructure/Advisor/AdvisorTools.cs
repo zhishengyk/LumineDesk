@@ -33,6 +33,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     private readonly Dictionary<int, List<string>> _pages = [];
     /// <summary>插图编号只在本轮原始来源下有效，模型不能写入下载地址。</summary>
     private readonly Dictionary<int, GuideFigure[]> _figures = [];
+    /// <summary>只沿用已选中的公开图片，禁止在停用搜索后继续传递。</summary>
+    private GuideReference? _reference;
     /// <summary>实际发起的搜索及正文请求次数。</summary>
     private int _webCalls;
     /// <summary>历史、模型输出和网页在输入中作为普通数据。</summary>
@@ -60,8 +62,16 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         "description":"Read text and list images from a fetchable result this turn. Use offset to continue, or request a listed imageId to compare a guide map or illustration with the game.",
         "parameters":{"type":"object","properties":{
           "sourceId":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},
-          "maxCharacters":{"type":"integer","minimum":1},"imageId":{"type":"integer","minimum":1}
+          "maxCharacters":{"type":"integer","minimum":1},"imageId":{"type":"integer","minimum":1},
+          "remember":{"type":"boolean","description":"Keep the selected image for future observations, replacing the previous reference. Default true. False views it once."}
         },"required":["sourceId"],"additionalProperties":false}}}
+        """)!;
+
+    /// <summary>助手可显式释放已保留的参考图。</summary>
+    private static readonly JsonNode ForgetImage = JsonNode.Parse("""
+        {"type":"function","function":{"name":"forget_guide_image",
+        "description":"Clear the saved guide image when it is no longer relevant.",
+        "parameters":{"type":"object","properties":{},"additionalProperties":false}}}
         """)!;
 
     /// <summary>获取新画面时也更新可访问的历史范围和场景校验依据。</summary>
@@ -113,18 +123,28 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         if (CanSearch)
         {
             yield return Search;
-            if (settings.Provider != SearchProvider.Custom) yield return Fetch;
+            if (settings.Provider != SearchProvider.Custom)
+            {
+                yield return Fetch;
+                yield return ForgetImage;
+            }
         }
         if (settings.Enabled && settings.AllowTimedWait && input.CanAppend) yield return TimedWait;
         yield return Send;
     }
 
-    /// <summary>只执行上一次明确要求的预读。</summary>
+    /// <summary>可选的公开配图先于实时画面放置，旧来源编号不跨轮。</summary>
     public void Prefetch(List<object> content)
     {
+        if (CanSearch && settings.Provider != SearchProvider.Custom && input.GuideReference is { } saved)
+        {
+            _reference = saved;
+            content.Add(new { type = "text", text = $"Saved web reference (not live): {saved.Title} / {saved.Caption}" });
+            content.Add(PublicImage(saved.Image));
+        }
         Log("start", new { input.TrackedTask, input.Prerequisite, input.Prefetch, provider = CanSearch ? settings.Provider.ToString() : null,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
-            input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State });
+            input.WaitRemainingSeconds, previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
 
@@ -166,7 +186,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             value.Replan ?? true, _sources.ToArray(), _webCalls, value.NextObservationSeconds,
-            update, _turn, citations);
+            update, _turn, citations, GuideReference: _reference);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -180,7 +200,7 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
         Log("wait_requested", new { seconds, nextObservationSeconds = next });
         return new("waiting", input.TrackedTask, "", reason, "", "", "unknown",
             ReadCount: _priorReads + (_history?.Reads ?? 0), Replan: false, Sources: _sources.ToArray(),
-            SearchCount: _webCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds);
+            SearchCount: _webCalls, NextObservationSeconds: next, TurnId: _turn, WaitSeconds: seconds, GuideReference: _reference);
     }
 
     /// <summary>保留每个工具消息的 ID，供同一模型继续调阅、查询或选择是否提交建议。</summary>
@@ -260,6 +280,10 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     {
         switch (name)
         {
+            case "forget_guide_image":
+                _reference = null;
+                Log("image_cleared", new { });
+                return "Cleared for future observations.";
             case "read_history":
                 var range = args.Deserialize<HistoryRead>(Json) ?? throw new JsonException();
                 var previous = _history!.Reads;
@@ -308,7 +332,8 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
                     return "Use a fetchable sourceId from this turn.";
                 }
                 if (args["imageId"] is { } id)
-                    return await ReadFigureAsync(sourceId, id.GetValue<int>(), images, token).ConfigureAwait(false);
+                    return await ReadFigureAsync(sourceId, id.GetValue<int>(), args["remember"]?.GetValue<bool>() ?? true,
+                        images, token).ConfigureAwait(false);
                 var offset = args["offset"]?.GetValue<int>() ?? 0;
                 var length = args["maxCharacters"]?.GetValue<int>();
                 _webCalls++;
@@ -330,18 +355,23 @@ internal sealed class AdvisorTools(SupervisorSettings settings, AdvisorInput inp
     }
 
     /// <summary>使用页面给出的读取能力。公开配图单独标注，随后仍附刷新过的游戏画面。</summary>
-    private async Task<string> ReadFigureAsync(int sourceId, int imageId, List<object> images, CancellationToken token)
+    private async Task<string> ReadFigureAsync(int sourceId, int imageId, bool remember, List<object> images, CancellationToken token)
     {
         if (!_figures.TryGetValue(sourceId, out var page) || imageId < 1 || imageId > page.Length)
             return "Choose an imageId listed by web_fetch for this sourceId.";
         _webCalls++;
         var image = await page[imageId - 1].Read(token).ConfigureAwait(false);
+        if (remember) _reference = new(_sources[sourceId - 1].Title, page[imageId - 1].Caption, image);
         images.Add(new { type = "text", text = $"Public guide image (sourceId {sourceId}, imageId {imageId}):" });
-        images.Add(new { type = "image_url", image_url = new
+        images.Add(PublicImage(image));
+        Log("image_read", new { call = _webCalls, sourceId, imageId, image.MediaType, bytes = image.Content.Length, remember });
+        return JsonSerializer.Serialize(new { sourceId, imageId, attached = true, remember }, Json);
+    }
+
+    /// <summary>参考图和原始网页图使用相同的媒体类型。</summary>
+    private static object PublicImage(GuideImage image) =>
+        new { type = "image_url", image_url = new
         {
             url = $"data:{image.MediaType};base64,{Convert.ToBase64String(image.Content)}",
-        } });
-        Log("image_read", new { call = _webCalls, sourceId, imageId, image.MediaType, bytes = image.Content.Length });
-        return JsonSerializer.Serialize(new { sourceId, imageId, attached = true }, Json);
-    }
+        } };
 }

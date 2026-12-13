@@ -17,7 +17,8 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, IGuideSearch? Search = null,
     Func<CancellationToken, Task<AdvisorView>>? Refresh = null, bool CanAppend = true, bool CanReplan = true,
     string TrackedTask = "", string Prerequisite = "", DecisionRecord[]? NewDecisions = null,
-    ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null, double WaitRemainingSeconds = 0);
+    ProgressNote? PreviousObservation = null, ProgressNote? LastDelivery = null, double WaitRemainingSeconds = 0,
+    GuideReference? GuideReference = null);
 
 /// <summary>模型明确提交的本局任务变更。Task 包含任务名、阶段和目的地，空字符串表示已结束，Reason 记录画面依据。</summary>
 public sealed record TaskUpdate(string Task, string Reason, string? Prerequisite = null);
@@ -29,7 +30,8 @@ public sealed record AdvisorView(byte[] Jpeg, int FrameId, double At, IAdvisorHi
 public sealed record Assessment(string State, string Objective, string Evidence, string Plan,
     string Hint, string Expected, string Outcome, HistoryRead[]? NextRead = null, int ReadCount = 0,
     bool Replan = true, GuideSource[]? Sources = null, int SearchCount = 0, double? NextObservationSeconds = null,
-    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null);
+    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null,
+    GuideReference? GuideReference = null);
 
 /// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
@@ -51,7 +53,10 @@ public sealed record GuidePage(string Body, GuideFigure[] Figures);
 /// <summary>插图只由读取原页的服务按需获取，不允许助手提供网络地址。</summary>
 public sealed record GuideFigure(string Caption, Func<CancellationToken, Task<GuideImage>> Read);
 
-/// <summary>已验证类型的公开网页图片，仅供本轮助手参考。</summary>
+/// <summary>最近选取的公开配图。只传给同一工作者的下一次观察，不复用本轮来源编号。</summary>
+public sealed record GuideReference(string Title, string Caption, GuideImage Image);
+
+/// <summary>已验证类型的公开网页图片，保留在助手内存中。</summary>
 public sealed record GuideImage(string MediaType, byte[] Content);
 
 /// <summary>所有检索参数由模型选择。未指定数量时沿用所选服务的默认值。</summary>

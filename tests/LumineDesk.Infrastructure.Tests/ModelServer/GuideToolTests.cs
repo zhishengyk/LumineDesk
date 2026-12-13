@@ -112,6 +112,7 @@ public sealed class GuideToolTests
         var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
         Assert.Equal(3, result.SearchCount);
         Assert.Equal(1, plugin.ImageReads);
+        Assert.Equal("route map", result.GuideReference!.Caption);
         Assert.Single(plugin.Pages);
         var messages = JsonNode.Parse(transport.Requests.Last().Body)!["messages"]!.AsArray();
         Assert.Contains("route map", messages.ToString());
@@ -119,6 +120,32 @@ public sealed class GuideToolTests
         Assert.Contains("Public guide image", content[0]!["text"]!.ToString());
         Assert.Equal("data:image/webp;base64,AQID", content[1]!["image_url"]!["url"]!.ToString());
         Assert.Equal("data:image/jpeg;base64,BA==", content.Last()!["image_url"]!["url"]!.ToString());
+    }
+
+    /// <summary>助手保留的参考图排在游戏画面前，不再次访问来源。允许主动清除，停用搜索后不传递。</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task GuideReferencePrecedesFreshFrameAndCanBeCleared(bool enabled, bool forget)
+    {
+        const string chat = "/v1/chat/completions";
+        const string answer = """{"choices":[{"message":{"content":"{\"state\":\"waiting\"}"}}]}""";
+        var transport = new StubHandler();
+        _settings.SearchEnabled = enabled;
+        if (forget)
+            transport.Json(chat, Call("forget_guide_image", new { }), configure: _ => transport.Json(chat, answer));
+        else
+            transport.Json(chat, answer);
+        using var http = new AdvisorHttp(transport);
+        var reference = new GuideReference("article", "map", new("image/webp", [1, 2, 3]));
+        var input = new AdvisorInput("game", "goal", [4], Search: new GuideSearch(http), GuideReference: reference);
+        var result = await new AdvisorModel(http).AssessAsync(_settings, input, default);
+        var content = JsonNode.Parse(transport.Requests.First().Body)!["messages"]![1]!["content"]!.AsArray();
+        Assert.Equal(enabled, content.ToString().Contains("data:image/webp;base64,AQID", StringComparison.Ordinal));
+        Assert.Equal("data:image/jpeg;base64,BA==", content.Last()!["image_url"]!["url"]!.ToString());
+        Assert.Equal(enabled && !forget ? reference : null, result.GuideReference);
+        Assert.Equal(0, result.SearchCount);
     }
 
     /// <summary>模拟助手接口的函数调用回复。</summary>

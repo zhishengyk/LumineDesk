@@ -38,6 +38,9 @@ internal sealed class SupervisorWorker
     /// <summary>由模型在上次观察时显式指定的预读请求。</summary>
     private HistoryRead[]? _prefetch;
 
+    /// <summary>助手上次主动选中的参考图，工作者终止后自动释放。</summary>
+    private GuideReference? _guideReference;
+
     /// <summary>独立的停用令牌，随游戏停止一起取消。</summary>
     private readonly CancellationTokenSource _stop;
 
@@ -229,11 +232,13 @@ internal sealed class SupervisorWorker
             _context.CanAppend, _context.CanReplan, History.Track(null, token), History.Prerequisite,
             History.Unread(snapshot),
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
-            history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds);
+            history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         token.ThrowIfCancellationRequested();
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count);
         _prefetch = result.NextRead;
+        _guideReference = result.State == "complete" || result.TaskUpdate is { Task: var task } && string.IsNullOrWhiteSpace(task)
+            ? null : result.GuideReference;
         var phase = result.State is "progress" or "blocked" or "complete" ? result.State : "watching";
         Interlocked.Exchange(ref _pending, null);
         Ticket? ticket = null;
