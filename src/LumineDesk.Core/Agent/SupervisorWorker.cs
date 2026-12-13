@@ -8,7 +8,7 @@ namespace LumineDesk.Core.Agent;
 internal sealed class SupervisorWorker
 {
     /// <summary>签名与截图共享相同的采样时刻。</summary>
-    private sealed record Sample(byte[] Jpeg, int[] Signature, double Time, int Id, double At);
+    private sealed record Sample(byte[] Jpeg, int[] Signature, double Time, int Id, double At, int[] Colors);
 
     /// <summary>只允许消费一次，记录画面前提和后续验证目标。</summary>
     private sealed record Ticket(AdvisorHint Hint, Sample Frame, double? WaitSeconds, double? ReviewAfter, double? ReviewHold)
@@ -93,6 +93,9 @@ internal sealed class SupervisorWorker
     /// <summary>只由推理线程维护，复用助手最近一次实际取图的签名，不另存图像。</summary>
     private int[] _observationSignature = [];
 
+    /// <summary>与参考签名同时更新，只保留当前取图的颜色分布。</summary>
+    private int[] _observationColors = [];
+
     /// <summary>图像压缩后缩小到这一字节数时核对一次，避免逐帧计算或反复测同一段加载画面。</summary>
     private int _probeBytes;
 
@@ -161,27 +164,46 @@ internal sealed class SupervisorWorker
         _ = Completion.ContinueWith(_ => _stop.Dispose(), TaskScheduler.Default);
     }
 
-    /// <summary>中途核对和交接使用同一场景变化阈值。调用方保证两个签名等长且非空。</summary>
-    private static bool SceneChanged(int[] reference, int[] signature)
+    /// <summary>核对等长的非空签名。用均方根识别大块面板切换，平均绝对差排除小面积闪动。</summary>
+    private static bool SceneChanged(int[] reference, int[] colors, Sample current)
     {
-        var delta = 0L;
+        const double limit = 255 * ActionContinuity.SceneChangeMotion;
+        var signature = current.Signature;
+        long absolute = 0, squared = 0;
         for (var i = 0; i < signature.Length; i++)
-            delta += Math.Abs((long)signature[i] - reference[i]);
-        return delta > signature.Length * 255 * ActionContinuity.SceneChangeMotion;
+        {
+            var delta = (long)signature[i] - reference[i];
+            absolute += Math.Abs(delta);
+            squared += delta * delta;
+        }
+        if (absolute <= signature.Length * (limit / 2)) return false;
+        if (squared > signature.Length * limit * limit) return true;
+
+        // 灰度变化中等时，区分画面内的移动和调色完全不同的新界面。采样规模不同时只用灰度。
+        if (colors.Length == 0 || colors.Length != current.Colors.Length) return false;
+        long before = 0, after = 0, overlap = 0;
+        for (var i = 0; i < colors.Length; i++)
+        {
+            before += colors[i];
+            after += current.Colors[i];
+            overlap += Math.Min(colors[i], current.Colors[i]);
+        }
+        return before == after && overlap * 5 < before;
     }
 
     /// <summary>非阻塞发布帧，且仅在画面相近时领取建议。</summary>
-    internal AdvisorHint? Offer(byte[] jpeg, int[] signature, int frameId = 0, double? capturedAt = null)
+    internal AdvisorHint? Offer(byte[] jpeg, int[] signature, int frameId = 0, double? capturedAt = null, int[]? colors = null)
     {
         if (_stop.IsCancellationRequested)
         {
             return null;
         }
 
-        var sample = new Sample(jpeg, signature, _context.Clock.Now, frameId, capturedAt ?? _context.Clock.UnixNow);
+        var sample = new Sample(jpeg, signature, _context.Clock.Now, frameId, capturedAt ?? _context.Clock.UnixNow, colors ?? []);
         if (Interlocked.Exchange(ref _sampleRequested, 0) != 0)
         {
             _observationSignature = signature;
+            _observationColors = sample.Colors;
             _transitionFrame = null;
             _probeBytes = _context.CanAppend ? jpeg.Length / 2 : 0;
             _frames.Writer.TryWrite(sample);
@@ -192,7 +214,7 @@ internal sealed class SupervisorWorker
             if (jpeg.Length == 0 || jpeg.Length > _probeBytes) return null;
             _probeBytes = jpeg.Length / 2;
             if (signature.Length > 0 && signature.Length == _observationSignature.Length &&
-                SceneChanged(_observationSignature, signature))
+                SceneChanged(_observationSignature, _observationColors, sample))
             {
                 _transitionFrame = frameId;
                 _probeBytes = 0;
@@ -214,7 +236,7 @@ internal sealed class SupervisorWorker
             return null;
         }
 
-        if (SceneChanged(ticket.Frame.Signature, signature) || _stop.IsCancellationRequested)
+        if (SceneChanged(ticket.Frame.Signature, ticket.Frame.Colors, sample) || _stop.IsCancellationRequested)
         {
             ticket.Receipt.TrySetResult((sample, "交接前画面已改变，建议未送达。"));
             return null;

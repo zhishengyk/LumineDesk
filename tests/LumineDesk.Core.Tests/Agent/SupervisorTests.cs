@@ -197,6 +197,67 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>大面积面板应作废旧建议和等待。小面积闪动及原有阈值以内的均匀亮度变化不阻止交接。</summary>
+    [Theory]
+    [InlineData(60, 160, false, false)]
+    [InlineData(60, 160, true, false)]
+    [InlineData(18, 255, false, true)]
+    [InlineData(18, 255, true, true)]
+    [InlineData(240, 58, false, true)]
+    [InlineData(240, 59, false, false)]
+    public async Task CheckPanelChangeAtHandoff(int cells, int difference, bool wait, bool accepted)
+    {
+        var fake = new Replay { Answer = wait ? Stuck with { Hint = "", WaitSeconds = 12 } : Stuck };
+        fake.Options.AllowTimedWait = true;
+        var worker = new SupervisorWorker(fake.Context(true) with { IntervalMs = 10000 }, fake.Options);
+        try
+        {
+            worker.Offer([1], new int[240], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var changed = new int[240];
+            Array.Fill(changed, difference, 0, cells);
+            var hint = worker.Offer([2], changed, 2);
+            Assert.Equal(accepted && !wait, hint is not null);
+            Assert.Equal(accepted && wait, worker.WaitRemainingSeconds > 0);
+            if (!accepted)
+            {
+                await WaitUntil(() => worker.NeedsFrame);
+                Assert.Equal(0, worker.Status.Delivered);
+                Assert.Contains("已改变", worker.Status.Evidence);
+            }
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>颜色分布可补足暗场切换的灰度漏判。局部变化、样本缺失或样本规模不同仍按灰度核对。</summary>
+    [Theory]
+    [InlineData(46, 14, 86, false)]
+    [InlineData(46, 20, 80, true)]
+    [InlineData(20, 0, 100, true)]
+    [InlineData(46, 0, 80, true)]
+    [InlineData(46, 0, 0, true)]
+    public async Task CompareColorsAtHandoff(int difference, int same, int other, bool accepted)
+    {
+        var fake = new Replay();
+        var worker = new SupervisorWorker(fake.Context(true) with { IntervalMs = 10000 }, fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1, colors: [100, 0]);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var hint = worker.Offer([2], [difference], 2, colors: same + other == 0 ? [] : [same, other]);
+            Assert.Equal(accepted, hint is not null);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>建议因签名失效被丢弃后，不等待原定的效果观察间隔，不重发也不算作已尝试。</summary>
     [Theory]
     [InlineData(true)]

@@ -113,6 +113,33 @@ public sealed class FrameEncoderTests : IDisposable
         Assert.All(encoder.ComputeSignature(solid), value => Assert.Equal(77, value));
     }
 
+    /// <summary>颜色直方图固定取样规模，支持小图、奇数尺寸、行填充和不同透明度。</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(123, 79)]
+    [InlineData(1280, 720)]
+    public void ColorHistogramSamplesBgra(int width, int height)
+    {
+        using var encoder = new FrameEncoder();
+        var buffer = _pool.Rent(width, height);
+        using var frame = new CapturedFrame(buffer, 1, 0, 0);
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var pixel = buffer.Pixels.Slice(y * buffer.Stride + x * 4, 4);
+                pixel[0] = 63;
+                pixel[1] = 128;
+                pixel[2] = 255;
+                pixel[3] = (byte)(x & 255);
+            }
+        }
+        var colors = encoder.ComputeColorHistogram(frame);
+        Assert.Equal(512, colors.Length);
+        Assert.Equal(80 * 48, colors.Sum());
+        Assert.Equal(80 * 48, colors[7 * 64 + 4 * 8 + 1]);
+    }
+
     /// <summary>动作线程计算签名时，推理线程仍能编码，两个复用工作区互不覆盖。</summary>
     [Fact]
     public async Task EncodeAndSignature_CanRunConcurrently()

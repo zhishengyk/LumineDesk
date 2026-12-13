@@ -130,6 +130,31 @@ public sealed class FrameEncoder : IFrameEncoder, IDisposable
         }
     }
 
+    /// <summary>按网格中心采样 BGRA，每个颜色通道只取高三位，忽略透明度。只读本次租用帧。</summary>
+    public unsafe int[] ComputeColorHistogram(IFrameLease frame)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var pixels = AsPixels(frame);
+        const int columns = SignatureWidth * 4, rows = SignatureHeight * 4;
+        var width = pixels.Width;
+        var height = pixels.Height;
+        if (width <= 0 || height <= 0 || pixels.Data == 0 || pixels.Stride < 4L * width) return [];
+        var bins = new int[8 * 8 * 8];
+        for (var row = 0; row < rows; row++)
+        {
+            var y = (2L * row + 1) * height / (2 * rows);
+            var scan = (byte*)pixels.Data + y * pixels.Stride;
+            for (var col = 0; col < columns; col++)
+            {
+                var x = (2L * col + 1) * width / (2 * columns);
+                var pixel = scan + x * 4;
+                bins[((pixel[2] >> 5) << 6) | ((pixel[1] >> 5) << 3) | (pixel[0] >> 5)]++;
+            }
+        }
+        GC.KeepAlive(frame);
+        return bins;
+    }
+
     /// <summary>预处理后的 BGR 像素（测试用，与原版缩放结果逐字节比较），每行紧密排列。</summary>
     internal byte[] PreprocessedPixels(IFrameLease frame, FrameSize target)
     {

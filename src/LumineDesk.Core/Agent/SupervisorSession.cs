@@ -105,8 +105,10 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         try
         {
             worker.History.Capture(observationIndex, frame.CapturedAtUnix, jpeg);
-            return worker.NeedsSignature(jpeg.Length) ? worker.Offer(jpeg, encoder.ComputeSignature(frame), observationIndex + 1,
-                frame.CapturedAtUnix) : null;
+            if (!worker.NeedsSignature(jpeg.Length)) return null;
+            var signature = encoder.ComputeSignature(frame);
+            var colors = _context.CanAppend ? encoder.ComputeColorHistogram(frame) : [];
+            return worker.Offer(jpeg, signature, observationIndex + 1, frame.CapturedAtUnix, colors);
         }
         catch (Exception)
         {
