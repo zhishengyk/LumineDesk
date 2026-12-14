@@ -45,8 +45,11 @@ public sealed class JsonlRunLog : IRunLog
     /// <summary>日志文件路径。</summary>
     private readonly string _path;
 
-    /// <summary>日志文件。</summary>
-    private readonly FileStream _stream;
+    /// <summary>当前主日志，由日志线程在完整记录之间切换。</summary>
+    private FileStream _stream;
+
+    /// <summary>工厂为本次运行分配的保留策略。直接追加现有日志时不管理同目录文件。</summary>
+    private readonly RunLogRetention? _retention;
 
     /// <summary>写入线程。</summary>
     private readonly Thread _thread;
@@ -68,11 +71,19 @@ public sealed class JsonlRunLog : IRunLog
 
     /// <summary>以追加方式打开日志文件并启动写入线程。</summary>
     public JsonlRunLog(string path, ILogger logger, IFrameArchive? archive = null)
+        : this(path, logger, archive, null) { }
+
+    /// <summary>新运行创建独立主文件，首次清理时将新运行计入保留次数。</summary>
+    internal JsonlRunLog(string path, ILogger logger, IFrameArchive? archive, RunLogRetention? retention)
     {
         _path = path;
         _logger = logger;
         _archive = archive;
-        _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 1 << 16);
+        _retention = retention;
+        _stream = retention is null
+            ? new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 1 << 16)
+            : RunLogRetention.OpenMain(path);
+        _retention?.Prune();
         _thread = new Thread(Write) { Name = "lumine-log", IsBackground = true, Priority = ThreadPriority.BelowNormal };
         _thread.Start();
     }
@@ -106,6 +117,7 @@ public sealed class JsonlRunLog : IRunLog
     {
         var line = record.ToJsonString(SerializerOptions) + "\n";
         File.AppendAllText(_path + ".server.jsonl", line);
+        _retention?.Invalidate();
     }
 
     /// <inheritdoc />
@@ -155,13 +167,16 @@ public sealed class JsonlRunLog : IRunLog
                     continue;
                 }
 
+                if (_retention is not null)
+                    _stream = _retention.RotateIfFull(_stream);
+                writer.Reset(_stream);
                 record.Remove("advisor_run_id", out var run);
                 var row = RecordFormatter.Format(record, step, actionIndex);
                 row.WriteTo(writer, SerializerOptions);
                 writer.Flush();
-                writer.Reset();
                 _stream.WriteByte((byte)'\n');
                 _stream.Flush();
+                _retention?.Account(writer.BytesCommitted + 1);
                 LogStep(row);
                 if (_archive is not null && Guid.TryParseExact(run?.ToString(), "N", out var runId))
                 {
@@ -176,6 +191,7 @@ public sealed class JsonlRunLog : IRunLog
                     }
                 }
             }
+            _retention?.Prune();
         }
         catch (Exception exception)
         {
@@ -190,6 +206,7 @@ public sealed class JsonlRunLog : IRunLog
         var bytes = System.Text.Encoding.UTF8.GetBytes(record.ToJsonString(SerializerOptions) + "\n");
         _eventStream.Write(bytes);
         _eventStream.Flush();
+        _retention?.Account(bytes.Length);
     }
 
     /// <summary>每步的简要日志（原版的控制台输出），只在 Debug 级别输出。</summary>

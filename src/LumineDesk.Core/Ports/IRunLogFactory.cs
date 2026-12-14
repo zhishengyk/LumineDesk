@@ -6,10 +6,11 @@ namespace LumineDesk.Core.Ports;
 public interface IRunLogFactory
 {
     /// <summary>
-    /// 在目录下创建一个新的 JSONL 日志，文件名带时间戳。创建前删除较早的运行，使包括新日志在内最多保留 <paramref name="maxRuns"/> 次运行。
+    /// 在目录下创建带时间戳的 JSONL 日志，按运行数和总容量清理旧记录。
     /// </summary>
     /// <param name="directory">日志目录。</param>
-    /// <param name="maxRuns">保留的运行数，0 或负数表示不清理。</param>
+    /// <param name="maxRuns">保留的运行数，非正数关闭次数限制。</param>
+    /// <param name="maxMegabytes">所有执行日志的总容量（MiB），非正数关闭容量限制。</param>
     /// <param name="path">实际的日志文件路径。</param>
-    IRunLog Create(string directory, int maxRuns, out string path);
+    IRunLog Create(string directory, int maxRuns, int maxMegabytes, out string path);
 }

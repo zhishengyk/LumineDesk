@@ -48,7 +48,7 @@ public sealed class JsonlRunLogTests : IDisposable
     public void Events_GoToSidecarFile()
     {
         var factory = new RunLogFactory(NullLoggerFactory.Instance);
-        var log = factory.Create(_directory, 0, out var path);
+        var log = factory.Create(_directory, 0, 0, out var path);
         log.Submit(new JsonObject { ["observation_index"] = 0 }, 1, null);
         log.WriteEvent(new JsonObject { ["event"] = "focus_lost", ["duration_ms"] = 1500.0 });
         log.Submit(new JsonObject { ["observation_index"] = 1 }, 2, null);
@@ -67,7 +67,7 @@ public sealed class JsonlRunLogTests : IDisposable
     public void Writes_ProcessedFrameBytesAsBase64()
     {
         var factory = new RunLogFactory(NullLoggerFactory.Instance);
-        var log = factory.Create(_directory, 0, out var path);
+        var log = factory.Create(_directory, 0, 0, out var path);
         byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xD9];
         log.Submit(new JsonObject { ["observation_index"] = 0, ["processed_frame"] = JsonValue.Create(jpeg) }, 1, null);
         log.Close();
@@ -81,7 +81,7 @@ public sealed class JsonlRunLogTests : IDisposable
     public void Writes_OneLinePerRecord()
     {
         var factory = new RunLogFactory(NullLoggerFactory.Instance);
-        var log = factory.Create(_directory, 0, out var path);
+        var log = factory.Create(_directory, 0, 0, out var path);
         Assert.Matches(@"general_game_async_\d{8}_\d{6}_\d{6}\.jsonl$", path);
         log.Submit(new JsonObject { ["observation_index"] = 0, ["thought"] = "向前走" }, 1, 0);
         log.Submit(new JsonObject { ["observation_index"] = 1, ["value"] = double.NaN }, 2, null);
@@ -115,7 +115,7 @@ public sealed class JsonlRunLogTests : IDisposable
         File.WriteAllText(other, "keep");
 
         var factory = new RunLogFactory(NullLoggerFactory.Instance);
-        var log = factory.Create(_directory, 2, out var path);
+        var log = factory.Create(_directory, 2, 0, out var path);
         log.Close();
 
         // 保留最新的一次旧运行和新日志，其余旧运行连同旁路文件被删除。
@@ -129,6 +129,159 @@ public sealed class JsonlRunLogTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_directory, $"general_game_async_{stamps[0]}.jsonl.server.jsonl")));
         Assert.False(File.Exists(Path.Combine(_directory, $"general_game_async_{stamps[1]}.jsonl.events.jsonl")));
         Assert.True(File.Exists(other));
+    }
+
+    /// <summary>构造一份带固定时间戳的已结束日志，不分配大块内容。</summary>
+    private string Previous(int number, long bytes)
+    {
+        Directory.CreateDirectory(_directory);
+        var file = Path.Combine(_directory, $"general_game_async_20260101_000000_{number:D6}.jsonl");
+        using var stream = File.Create(file);
+        stream.SetLength(bytes);
+        return file;
+    }
+
+    /// <summary>容量包含分段和旁路文件，恰好达到上限时不删除，下一行超限便清理整局。</summary>
+    [Fact]
+    public void Capacity_PrunesWhileRunningAndAccountsForAllFiles()
+    {
+        var oldest = Previous(1, 256 * 1024);
+        var previous = Previous(2, 512 * 1024);
+        File.WriteAllBytes(oldest + ".events.jsonl", new byte[64 * 1024]);
+        File.WriteAllBytes(oldest + ".server.jsonl", new byte[64 * 1024]);
+        File.WriteAllBytes(oldest + ".part00000001.jsonl", new byte[128 * 1024]);
+        var log = new RunLogFactory(NullLoggerFactory.Instance).Create(_directory, 0, 1, out var path);
+        try
+        {
+            Assert.True(File.Exists(oldest));
+            log.Submit(new JsonObject { ["thought"] = "开始" }, 1, null);
+            Assert.True(SpinWait.SpinUntil(() => !Directory.EnumerateFiles(_directory,
+                Path.GetFileName(oldest) + "*").Any(), TimeSpan.FromSeconds(3)));
+            Assert.True(File.Exists(previous));
+            Assert.True(File.Exists(path));
+            log.Check();
+        }
+        finally
+        {
+            log.Close();
+        }
+    }
+
+    /// <summary>单局写满时只淘汰最早的封存分段。按段加主文件读取能得到连续、完整的尾部记录。</summary>
+    [Fact]
+    public void Capacity_LongSessionKeepsRecentWholeRowsAndSidecars()
+    {
+        var log = new RunLogFactory(NullLoggerFactory.Instance).Create(_directory, 1, 1, out var path);
+        log.WriteServerConfig(new JsonObject { ["mode"] = "test" });
+        log.WriteEvent(new JsonObject { ["event"] = "start" });
+        var text = new string('a', 130 * 1024);
+        for (var step = 1; step <= 20; step++)
+            log.Submit(new JsonObject { ["thought"] = text }, step, null);
+        log.Close();
+
+        var parts = Directory.GetFiles(_directory, "*.part*.jsonl").Order(StringComparer.Ordinal).ToArray();
+        Assert.NotEmpty(parts);
+        Assert.False(File.Exists(path + ".part00000001.jsonl"));
+        Assert.True(File.Exists(path + ".server.jsonl"));
+        Assert.True(File.Exists(path + ".events.jsonl"));
+        Assert.InRange(new DirectoryInfo(_directory).GetFiles().Sum(f => f.Length), 1, 1 << 20);
+        var steps = parts.Append(path).SelectMany(File.ReadLines)
+            .Select(line => JsonNode.Parse(line)!["step"]!.GetValue<int>()).ToArray();
+        Assert.InRange(steps.Length, 3, 7);
+        Assert.Equal(Enumerable.Range(21 - steps.Length, steps.Length), steps);
+        Assert.Equal(20, JsonNode.Parse(File.ReadLines(path).Last())!["step"]!.GetValue<int>());
+    }
+
+    /// <summary>关闭体积限制后即使单局持续增长也不分段，次数限制照常生效。</summary>
+    [Fact]
+    public void Capacity_DisabledDoesNotSplitOrRemoveOversizedRun()
+    {
+        var oldest = Previous(1, 2 << 20);
+        var previous = Previous(2, 2 << 20);
+        var log = new RunLogFactory(NullLoggerFactory.Instance).Create(_directory, 2, 0, out var path);
+        for (var step = 1; step <= 3; step++)
+            log.Submit(new JsonObject { ["thought"] = new string('x', 512 * 1024) }, step, null);
+        log.Close();
+        Assert.False(File.Exists(oldest));
+        Assert.True(File.Exists(previous));
+        Assert.Empty(Directory.EnumerateFiles(_directory, "*.part*.jsonl"));
+        Assert.Equal(3, File.ReadLines(path).Count());
+    }
+
+    /// <summary>另一个运行仍在写入时，保护它的主文件、事件文件和已完成分段。</summary>
+    [Fact]
+    public void Capacity_ProtectsOpenWriterAndItsSidecars()
+    {
+        var factory = new RunLogFactory(NullLoggerFactory.Instance);
+        var other = factory.Create(_directory, 0, 0, out var path);
+        try
+        {
+            File.WriteAllBytes(path + ".part00000001.jsonl", new byte[1 << 20]);
+            File.WriteAllText(path + ".events.jsonl", "{}\n");
+            factory.Create(_directory, 1, 1, out _).Close();
+            Assert.True(File.Exists(path));
+            Assert.True(File.Exists(path + ".events.jsonl"));
+            Assert.True(File.Exists(path + ".part00000001.jsonl"));
+        }
+        finally
+        {
+            other.Close();
+        }
+    }
+
+    /// <summary>只处理规范时间戳和已知后缀，目录中的备份与任意同前缀文件保持不动。</summary>
+    [Fact]
+    public void Capacity_IgnoresLookalikeFilesAndSubdirectories()
+    {
+        var file = Previous(1, 100);
+        var folder = Directory.CreateDirectory(Path.Combine(_directory, "saved"));
+        string[] keep = [file + ".backup.jsonl", file + ".part01.jsonl",
+            Path.Combine(folder.FullName, Path.GetFileName(file)),
+            Path.Combine(_directory, "general_game_async_20260230_000000_000003.jsonl"),
+            Path.Combine(_directory, "general_game_async_manual.jsonl")];
+        foreach (var path in keep)
+            File.WriteAllText(path, "keep");
+        new RunLogFactory(NullLoggerFactory.Instance).Create(_directory, 1, 1, out _).Close();
+        Assert.False(File.Exists(file));
+        Assert.All(keep, path => Assert.Equal("keep", File.ReadAllText(path)));
+    }
+
+    /// <summary>分段路径冲突时继续追加主文件，不覆盖冲突文件，也不让日志线程报错。</summary>
+    [Fact]
+    public void Capacity_RotationFailureDoesNotStopRecording()
+    {
+        var log = new RunLogFactory(NullLoggerFactory.Instance).Create(_directory, 0, 1, out var path);
+        var collision = path + ".part00000001.jsonl";
+        File.WriteAllText(collision, "untouched");
+        log.Submit(new JsonObject { ["thought"] = new string('x', 300 * 1024) }, 1, null);
+        log.Submit(new JsonObject { ["thought"] = "continued" }, 2, null);
+        log.Close();
+        Assert.Equal("untouched", File.ReadAllText(collision));
+        Assert.Equal(2, File.ReadLines(path).Count());
+    }
+
+    /// <summary>同局写入时旁路文件也占用预算，锁释放后在收尾阶段重新清理。</summary>
+    [Fact]
+    public void Capacity_RetriesLockedOlderRunWhenClosing()
+    {
+        var previous = Previous(1, (1 << 20) - 100);
+        var log = new RunLogFactory(NullLoggerFactory.Instance).Create(_directory, 0, 1, out var path);
+        try
+        {
+            using var reader = File.Open(previous, FileMode.Open, FileAccess.Read, FileShare.Read);
+            log.WriteServerConfig(new JsonObject { ["config"] = new string('a', 256) });
+            log.WriteEvent(new JsonObject { ["event"] = "focus" });
+            log.Submit(new JsonObject { ["thought"] = "running" }, 1, null);
+            Assert.True(SpinWait.SpinUntil(() => new FileInfo(path).Length != 0, TimeSpan.FromSeconds(3)));
+            Assert.True(File.Exists(previous));
+        }
+        finally
+        {
+            log.Close();
+        }
+        Assert.False(File.Exists(previous));
+        Assert.True(File.Exists(path + ".events.jsonl"));
+        Assert.True(File.Exists(path + ".server.jsonl"));
     }
 
     /// <inheritdoc />

@@ -41,8 +41,11 @@ public sealed class AppSettings
     /// <summary>执行日志目录。</summary>
     public string ExecutionDataDirectory { get; set; } = "execution_data";
 
-    /// <summary>保留最近多少次运行的执行记录，创建新记录时删除更早的；0 表示不清理。</summary>
+    /// <summary>保留执行记录的运行次数，0 关闭次数限制。</summary>
     public int ExecutionDataMaxRuns { get; set; } = 30;
+
+    /// <summary>所有本地执行日志的总容量上限（MiB），0 关闭容量限制和分段。</summary>
+    public int ExecutionDataMaxMb { get; set; } = 2048;
 
     /// <summary>上次选择的游戏（提示词名）。</summary>
     public string? SelectedGame { get; set; }

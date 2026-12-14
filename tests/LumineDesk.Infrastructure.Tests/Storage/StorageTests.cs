@@ -76,7 +76,7 @@ public sealed class StorageTests : IDisposable
         var store = new SettingsStore(path, new ReverseProtector(), NullLogger<SettingsStore>.Instance);
         Assert.Equal("http://localhost:8000", store.Load().ModelServer.ApiUrl);
 
-        var settings = new AppSettings { MaxSteps = 9, SelectedGame = "genshin_impact_cn" };
+        var settings = new AppSettings { MaxSteps = 9, SelectedGame = "genshin_impact_cn", ExecutionDataMaxMb = 1536 };
         settings.ModelServer.ApiKey = "sk-123";
         settings.Capture.Mode = CaptureMode.BitBlt;
         settings.Capture.JpegQuality = 72;
@@ -86,6 +86,7 @@ public sealed class StorageTests : IDisposable
 
         var text = File.ReadAllText(path);
         Assert.Contains("\"max_steps\": 9", text);
+        Assert.Contains("\"execution_data_max_mb\": 1536", text);
         Assert.Contains("\"bit_blt\"", text);
         Assert.Contains("\"jpeg_quality\": 72", text);
         Assert.Contains("protected:321-ks", text);
@@ -94,6 +95,7 @@ public sealed class StorageTests : IDisposable
 
         var loaded = store.Load();
         Assert.Equal(9, loaded.MaxSteps);
+        Assert.Equal(1536, loaded.ExecutionDataMaxMb);
         Assert.Equal("sk-123", loaded.ModelServer.ApiKey);
         Assert.Equal(CaptureMode.BitBlt, loaded.Capture.Mode);
         Assert.Equal(72, loaded.Capture.JpegQuality);

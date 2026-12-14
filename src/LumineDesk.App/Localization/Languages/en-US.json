@@ -65,6 +65,7 @@
       "continuity": "Action continuity",
       "dataDirectory": "Run records folder",
       "dataMaxRuns": "Run records to keep (0 = unlimited)",
+      "dataMaxMb": "Total run log size (MiB, 0 = unlimited)",
       "frameSize": "Frame size",
       "jpegQuality": "JPEG quality (1–100)",
       "group": {

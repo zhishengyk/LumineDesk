@@ -297,6 +297,24 @@
                                 </StackPanel>
                             </DockPanel>
                         </StackPanel>
+                        <StackPanel Margin="0,6">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Width="180"><ui:NumberBox Minimum="0" Maximum="2147483647" SmallChange="128" MaxDecimalPlaces="0" SpinButtonPlacementMode="Inline" Value="{Binding ExecutionDataMaxMb, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" /></Border>
+                                <StackPanel>
+                                    <WrapPanel>
+                                        <TextBlock Style="{StaticResource RowTitle}" Text="{l:Tr advanced.dataMaxMb}" TextWrapping="Wrap" />
+                                        <Border Margin="8,0,0,0" Padding="5,0" VerticalAlignment="Center" Background="#33FBBF24" CornerRadius="4"
+                                                Visibility="{Binding Modified[ExecutionDataMaxMb], Converter={StaticResource BoolToVisibility}}">
+                                            <TextBlock FontSize="11" Foreground="{StaticResource ToneWarningBrush}" Text="{l:Tr advanced.modified}" />
+                                        </Border>
+                                        <ui:Button Margin="2,0,0,0" Command="{Binding ResetCommand}" CommandParameter="ExecutionDataMaxMb"
+                                                   Content="{l:Tr common.restoreDefault}" Style="{StaticResource LinkAction}"
+                                                   Visibility="{Binding Modified[ExecutionDataMaxMb], Converter={StaticResource BoolToVisibility}}" />
+                                    </WrapPanel>
+                                    <TextBlock Style="{StaticResource ParamName}" Text="execution_data_max_mb" />
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
                 <TextBlock Style="{StaticResource SectionHeader}" Text="{l:Tr advanced.group.developer}" />

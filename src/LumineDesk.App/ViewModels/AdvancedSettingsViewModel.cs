@@ -75,7 +75,8 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
     [
         nameof(ModelName), nameof(MaxTokens), nameof(TimeoutSeconds), nameof(CaptureMode), nameof(FrameSize), nameof(JpegQuality),
         nameof(ContinuityMode), nameof(MaxExtensionMs), nameof(VisualFeedback), nameof(TakeoverPauseMs), nameof(MaxSteps),
-        nameof(ExecutionDataDirectory), nameof(ExecutionDataMaxRuns), nameof(MockModelServer), nameof(MockReasoning), nameof(SimulateGame),
+        nameof(ExecutionDataDirectory), nameof(ExecutionDataMaxRuns), nameof(ExecutionDataMaxMb),
+        nameof(MockModelServer), nameof(MockReasoning), nameof(SimulateGame),
     ];
 
     /// <summary>模型名（请求中的 model 字段）。</summary>
@@ -182,11 +183,18 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
         set => Set(Current.ExecutionDataDirectory, value.Trim(), v => Current.ExecutionDataDirectory = v);
     }
 
-    /// <summary>保留的执行记录数（按运行计），0 表示不清理。</summary>
+    /// <summary>保留的执行记录数（按运行计），0 关闭次数限制。</summary>
     public int ExecutionDataMaxRuns
     {
         get => Current.ExecutionDataMaxRuns;
         set => Set(Current.ExecutionDataMaxRuns, Math.Max(0, value), v => Current.ExecutionDataMaxRuns = v);
+    }
+
+    /// <summary>本地执行记录总容量（MiB），0 关闭容量限制。</summary>
+    public int ExecutionDataMaxMb
+    {
+        get => Current.ExecutionDataMaxMb;
+        set => Set(Current.ExecutionDataMaxMb, Math.Max(0, value), v => Current.ExecutionDataMaxMb = v);
     }
 
     /// <summary>使用模拟模型服务。</summary>
@@ -239,6 +247,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
             case nameof(MaxSteps): MaxSteps = Defaults.MaxSteps; break;
             case nameof(ExecutionDataDirectory): ExecutionDataDirectory = Defaults.ExecutionDataDirectory; break;
             case nameof(ExecutionDataMaxRuns): ExecutionDataMaxRuns = Defaults.ExecutionDataMaxRuns; break;
+            case nameof(ExecutionDataMaxMb): ExecutionDataMaxMb = Defaults.ExecutionDataMaxMb; break;
             case nameof(MockModelServer): MockModelServer = Defaults.Debug.MockModelServer; break;
             case nameof(MockReasoning): MockReasoning = Defaults.Debug.MockReasoning; break;
             case nameof(SimulateGame): SimulateGame = Defaults.Debug.SimulateGame; break;
@@ -271,6 +280,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject, IRecip
         nameof(MaxSteps) => MaxSteps != Defaults.MaxSteps,
         nameof(ExecutionDataDirectory) => ExecutionDataDirectory != Defaults.ExecutionDataDirectory,
         nameof(ExecutionDataMaxRuns) => ExecutionDataMaxRuns != Defaults.ExecutionDataMaxRuns,
+        nameof(ExecutionDataMaxMb) => ExecutionDataMaxMb != Defaults.ExecutionDataMaxMb,
         nameof(MockModelServer) => MockModelServer != Defaults.Debug.MockModelServer,
         nameof(MockReasoning) => MockReasoning != Defaults.Debug.MockReasoning,
         nameof(SimulateGame) => SimulateGame != Defaults.Debug.SimulateGame,

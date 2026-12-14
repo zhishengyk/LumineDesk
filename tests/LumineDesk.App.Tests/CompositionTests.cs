@@ -471,6 +471,16 @@ public class CompositionTests
         Assert.Equal(95, current.Capture.JpegQuality);
         Assert.False(advanced.HasModified);
 
+        // 容量和局数的限制相互独立，支持单独关闭和恢复默认值。
+        Assert.Equal(2048, advanced.ExecutionDataMaxMb);
+        advanced.ExecutionDataMaxMb = -1;
+        Assert.Equal(0, current.ExecutionDataMaxMb);
+        Assert.Equal(30, advanced.ExecutionDataMaxRuns);
+        Assert.True(advanced.Modified[nameof(AdvancedSettingsViewModel.ExecutionDataMaxMb)]);
+        advanced.ResetCommand.Execute(nameof(AdvancedSettingsViewModel.ExecutionDataMaxMb));
+        Assert.Equal(2048, current.ExecutionDataMaxMb);
+        Assert.False(advanced.HasModified);
+
         // 无效分辨率不写入；截图方式不提供 WGC HDR。
         advanced.FrameSize = "abc";
         Assert.NotNull(advanced.FrameSizeError);
