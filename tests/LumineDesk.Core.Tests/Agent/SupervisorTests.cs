@@ -809,6 +809,52 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>复查时跳过动作完成前采集的在途帧。原暂停照常倒计时，系统时钟回拨也只重取一次。</summary>
+    [Theory]
+    [InlineData(42.453, 42.671, 3, true)]
+    [InlineData(42.480, 42.671, 0, true)]
+    [InlineData(42.481, 42.671, 3, false)]
+    [InlineData(41, 41.2, 3, true)]
+    public async Task InputReviewSkipsAnOverlappingCaptureOnce(double first, double next, double hold, bool retry)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "Check", NextObservationSeconds = 90,
+            ReviewOnInput = new("m", hold) } };
+        fake.Options.AllowTimedWait = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.History.Capture(4150, 1, [1]);
+            worker.Offer([1], [0], 4151);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var hint = Assert.IsType<AdvisorHint>(worker.Offer([2], [0], 4178));
+            worker.Acknowledge(hint);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.Now = 10;
+            worker.History.Started(4177, [new(0, 0, 0, ["m"])]);
+            worker.Commit(new() { ["observation_index"] = 4177, ["action_status"] = "executed",
+                ["action_completed_at_unix"] = 42.480 });
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [0], 4180, first);
+            if (retry)
+            {
+                await WaitUntil(() => worker.NeedsFrame || Volatile.Read(ref fake.Calls) > 1);
+                Assert.Equal(1, Volatile.Read(ref fake.Calls));
+                fake.Now += 0.2;
+                worker.Offer([4], [0], 4181, next);
+            }
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 2);
+            Assert.Equal(retry ? 4181 : 4180, fake.LastInput!.FrameId);
+            Assert.Equal(new InputReviewResult("m", 4178), fake.LastInput.InputReview);
+            Assert.Equal(Math.Max(0, hold - (retry ? 0.2 : 0)), fake.LastInput.WaitRemainingSeconds, 3);
+        }
+        finally
+        {
+            worker.Stop();
+            fake.Gate?.TrySetResult();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
     /// <summary>复现取图后、答复前的动作。只有纯观察会提前回看，不能补停或让旧动作替代新指令。</summary>
     [Theory]
     [InlineData("observe", 1271)]

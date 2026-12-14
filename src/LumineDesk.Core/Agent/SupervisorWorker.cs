@@ -27,8 +27,8 @@ internal sealed class SupervisorWorker
     /// <summary>只对交接后的实际批次启动等待。单纯观察还可按最近的取图帧核对助手答复期间的动作。</summary>
     private sealed record InputWatch(InputReviewRequest Request, int FirstFrame, int? DuringReviewActionId = null)
     {
-        /// <summary>命中一次就结束。记录单调时间，以免后台调度延迟延长暂停。</summary>
-        internal TaskCompletionSource<(int Id, double At)> Hit { get; } =
+        /// <summary>单调时间用于暂停计时，批次完成时间仅用于核对截图先后。</summary>
+        internal TaskCompletionSource<(int Id, double At, double? CompletedAtUnix)> Hit { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -43,7 +43,7 @@ internal sealed class SupervisorWorker
     {
         var watch = _watch;
         if (History.Commit(record, watch?.Request.Key) is { } id && watch is not null && id >= watch.FirstFrame)
-            watch.Hit.TrySetResult((id, _context.Clock.Now));
+            watch.Hit.TrySetResult((id, _context.Clock.Now, record.GetDouble("action_completed_at_unix")));
     }
 
     /// <summary>会话依赖。</summary>
@@ -371,9 +371,17 @@ internal sealed class SupervisorWorker
                     if (Guid.TryParseExact(run, "N", out var id)) _guideRuns.Add(id);
             }
 
+            double? reviewAfter = null;
             await foreach (var frame in _frames.Reader.ReadAllAsync(token))
             {
                 token.ThrowIfCancellationRequested();
+                // 并行采集的这一帧可能早于刚确认的动作。只重取一次，保持原暂停截止时间。
+                if (reviewAfter is { } completed && frame.At <= completed)
+                {
+                    reviewAfter = null;
+                    Volatile.Write(ref _sampleRequested, 1);
+                    continue;
+                }
                 var delay = TimeSpan.FromMilliseconds(_context.IntervalMs);
                 var prior = _wait;
                 try
@@ -403,7 +411,7 @@ internal sealed class SupervisorWorker
                     _watch = null;
                     delay = TimeSpan.FromMilliseconds(_context.IntervalMs << failures);
                 }
-                await WaitForObservationAsync(delay, token);
+                reviewAfter = await WaitForObservationAsync(delay, token);
                 Volatile.Write(ref _sampleRequested, 1);
             }
         }
@@ -413,8 +421,8 @@ internal sealed class SupervisorWorker
         }
     }
 
-    /// <summary>一次观察间隔内只复查首个命中的输入。定时到达时按原计划取图，不启动暂停。</summary>
-    private async Task WaitForObservationAsync(TimeSpan delay, CancellationToken token)
+    /// <summary>只返回本次首个命中批次的完成时间。定时到达或回看此前输入时照常取图。</summary>
+    private async Task<double?> WaitForObservationAsync(TimeSpan delay, CancellationToken token)
     {
         var watch = _watch;
         _inputReview = watch is null ? null : new(watch.Request.Key, null);
@@ -424,7 +432,7 @@ internal sealed class SupervisorWorker
             if (watch?.DuringReviewActionId is { } id)
             {
                 _inputReview = new(watch.Request.Key, null, id);
-                return;
+                return null;
             }
             var chunk = TimeSpan.FromMilliseconds(int.MaxValue);
             while (delay > TimeSpan.Zero)
@@ -440,12 +448,13 @@ internal sealed class SupervisorWorker
                         var end = hit.At + watch.Request.HoldSeconds;
                         if (watch.Request.HoldSeconds > 0 && double.IsFinite(end) && WaitRemainingSeconds == 0)
                             _wait = new(hit.At, end, ForReview: true);
-                        return;
+                        return hit.CompletedAtUnix;
                     }
                     catch (TimeoutException) { /* 本段未命中，剩余时间仍使用原订阅。 */ }
                 }
                 delay -= part;
             }
+            return null;
         }
         finally { _watch = null; }
     }
