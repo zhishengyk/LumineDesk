@@ -12,6 +12,19 @@ public interface IAdvisorModel
     Task<bool> ProbeAsync(SupervisorSettings options, CancellationToken token);
 }
 
+/// <summary>一次性调用可直接分析。持续运行由同一助手先观察，明确受阻时另开诊断，送达后单独核验。</summary>
+public enum AdvisorPhase
+{
+    /// <summary>独立调用，不依赖持续采样循环。</summary>
+    Standalone,
+    /// <summary>低频观察，可报告停滞。</summary>
+    Watch,
+    /// <summary>核验已送达建议的实际结果。</summary>
+    Verify,
+    /// <summary>在新画面和独立对话中分析卡点。</summary>
+    Diagnose,
+}
+
 /// <summary>单次观察的输入。PreviousReviewSeconds 是上次观察耗时。仅启用定时等待时可以申请暂停输入并刷新画面。</summary>
 public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdvisorHistory? History = null,
     HistoryRead[]? Prefetch = null, int FrameId = 0, double At = 0, IGuideSearch? Search = null,
@@ -25,7 +38,8 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null, double? PreviousReviewSeconds = null,
     Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null, string? SessionMemory = null,
     InputReviewResult? InputReview = null, ExperienceContext? Experiences = null,
-    WorkingNote[]? WorkingNotes = null);
+    WorkingNote[]? WorkingNotes = null, AdvisorPhase Phase = AdvisorPhase.Standalone,
+    TaskMarker? PreviousTask = null);
 
 /// <summary>本次运行的助手笔记。事实、假设和失败由模型标注，攻略引文核对原文。图片只在多模态字段传送。</summary>
 public sealed record WorkingNote(string Key, string Kind, string Text, string Step, int FrameId,
@@ -45,6 +59,9 @@ public sealed record InputReviewResult(string Key, int? ActionId, int? DuringRev
 
 /// <summary>其他运行中进入某一步时记录的任务原文和当时的依据，不代表本局已确认。</summary>
 public sealed record PriorStep(string StepText, string Reason, double At);
+
+/// <summary>上次不同的任务记录，仅保留文字和原图索引，不带历史推断。</summary>
+public sealed record TaskMarker(string StepText, string Run, int FrameId);
 
 /// <summary>助手本步最近发出的公开查询。可选的本地编号只关联助手明确检索的步骤原文。</summary>
 public sealed record GuideLookup(string Query, string? StepText, int? Returned, int? TitleOrSnippetMatches,
@@ -86,7 +103,7 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
     GuideLookup? Lookup = null, string? StepMemory = null, string? SessionMemory = null,
     InputReviewRequest? ReviewOnInput = null, ExperienceBook? ExperienceChanges = null,
-    WorkingNote[]? WorkingNotes = null);
+    WorkingNote[]? WorkingNotes = null, bool RequestDiagnosis = false);
 
 /// <summary>持久化摘要。建议的 SourceFrameId 记录助手依据的最后一帧，FrameId 记录实际交接帧。两者都不保存图片。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,

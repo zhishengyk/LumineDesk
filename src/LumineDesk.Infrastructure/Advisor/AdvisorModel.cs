@@ -79,6 +79,26 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
     private async Task<Assessment> ObserveAsync(SupervisorSettings options, AdvisorInput input, AdvisorTools tools, CancellationToken token)
     {
         var schemas = tools.Schemas().ToArray();
+        var messages = input.Phase == AdvisorPhase.Standalone
+            ? StandaloneMessages(options, input, tools) : tools.CycleMessages();
+
+        // 每次复查和诊断从新对话开始，只有本轮的工具往返延续当前上下文。
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var message = await ChatAsync(options, messages, schemas, token, tools).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (message["tool_calls"] is not JsonArray { Count: > 0 } calls)
+                return tools.Finish(Parse(message));
+
+            var submitted = await tools.RespondAsync(calls, messages, token).ConfigureAwait(false);
+            if (submitted is not null) return submitted;
+        }
+    }
+
+    /// <summary>保留一次性调用者显式传入的上下文。持续游戏通过 CycleMessages 构造独立现场。</summary>
+    private List<object> StandaloneMessages(SupervisorSettings options, AdvisorInput input, AdvisorTools tools)
+    {
         var execution = tools.ExecutionSinceDelivery(input.History, input.FrameId, input.At);
         var text = JsonSerializer.Serialize(new
         {
@@ -112,24 +132,11 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         var search = options.Provider == SearchProvider.Unified
             ? "新步骤或受阻时优先检索。自行组合 web_search / web_fetch 和 site_search / site_read，保留有用证据。"
             : tools.IsLibrary ? LibraryInstructions : tools.IsCommunity ? SiteInstructions : SearchInstructions;
-        var messages = new List<object>
+        return new List<object>
         {
             new { role = "system", content = tools.CanSearch ? instructions + "\n\n" + search : instructions },
             new { role = "user", content },
         };
-
-        // 用户停用、失焦和取消均可打断模型与工具之间的往返。
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            var message = await ChatAsync(options, messages, schemas, token, tools).ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
-            if (message["tool_calls"] is not JsonArray { Count: > 0 } calls)
-                return tools.Finish(Parse(message));
-
-            var submitted = await tools.RespondAsync(calls, messages, token).ConfigureAwait(false);
-            if (submitted is not null) return submitted;
-        }
     }
 
     /// <summary>按需公开历史接口，连接测试不带真实任务或工具。</summary>

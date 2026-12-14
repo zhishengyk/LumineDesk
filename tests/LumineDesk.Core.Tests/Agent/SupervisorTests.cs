@@ -571,6 +571,67 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>只有助手请求才做独立诊断。未确认结果时持续复查，失败后可用新图再诊断。</summary>
+    [Fact]
+    public async Task SeparateBlockedObservationDiagnosisAndAcknowledgedVerification()
+    {
+        var observe = Stuck with { Hint = "", NextObservationSeconds = 0, RequestDiagnosis = true };
+        var fake = new Replay { Answer = observe };
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [2], 1);
+            await WaitUntil(() => fake.Calls == 1 && worker.NeedsFrame);
+            Assert.Equal(AdvisorPhase.Watch, fake.LastInput!.Phase);
+            fake.Answer = Stuck with { NextObservationSeconds = 0, TurnId = "A" };
+            Assert.Null(worker.Offer([2], [2], 2));
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 2);
+            Assert.Equal(AdvisorPhase.Diagnose, fake.LastInput!.Phase);
+            Assert.Equal(2, fake.LastInput.FrameId);
+            var hint = worker.Offer([3], [2], 3);
+            Assert.NotNull(hint);
+            worker.Acknowledge(hint);
+            await WaitUntil(() => worker.NeedsFrame);
+            fake.Answer = observe with { Outcome = "unknown" };
+            Assert.Null(worker.Offer([4], [2], 4));
+            await WaitUntil(() => fake.Calls == 3 && worker.NeedsFrame);
+            Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
+            Assert.Equal(3, fake.LastInput.LastDelivery!.FrameId);
+            fake.Answer = observe with { Outcome = "failed" };
+            Assert.Null(worker.Offer([5], [2], 5));
+            await WaitUntil(() => fake.Calls == 4 && worker.NeedsFrame);
+            Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
+            fake.Answer = observe with { RequestDiagnosis = false };
+            Assert.Null(worker.Offer([6], [2], 6));
+            await WaitUntil(() => fake.Calls == 5 && worker.NeedsFrame);
+            Assert.Equal(AdvisorPhase.Diagnose, fake.LastInput!.Phase);
+            Assert.Equal("A", fake.LastInput.LastFailedAttempt?.TurnId);
+            Assert.Null(worker.Offer([7], [2], 7));
+            await WaitUntil(() => fake.Calls == 6 && worker.NeedsFrame);
+            Assert.Equal(AdvisorPhase.Watch, fake.LastInput!.Phase);
+            Assert.Equal(1, worker.Status.Delivered);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>连续更新不挤掉前一步原图索引，任务结束后不延续过时的切换。</summary>
+    [Fact]
+    public void TaskMarkerSkipsRepeatTracking()
+    {
+        ProgressNote[] notes =
+        [
+            new("", "", "", "", "", "", "progress", FrameId: 8, Run: "run", TaskUpdate: new("Dock", "map")),
+            new("", "", "", "", "", "", "watching", FrameId: 24, Run: "run", TaskUpdate: new("Boat", "visible")),
+            new("", "", "", "", "", "", "watching", FrameId: 30, Run: "run", TaskUpdate: new("Boat", "same")),
+        ];
+        Assert.Equal(new TaskMarker("Dock", "run", 8), SupervisorWorker.PreviousTask(notes, "Boat"));
+        Assert.Null(SupervisorWorker.PreviousTask([.. notes, notes[2] with { State = "complete" }], "Boat"));
+    }
+
     /// <summary>以请求帧登记尝试，零间隔复查也须等回执。后续助手能区分最近失败和原任务出处。</summary>
     [Fact]
     public async Task AttemptStartsAtDeliveryAndNextObservationSeesTheFailure()

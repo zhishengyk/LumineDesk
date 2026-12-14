@@ -88,6 +88,9 @@ internal sealed class SupervisorWorker
     /// <summary>只接受当前工作者成功结束的观察所提交的笔记，新运行不继承旧的路线或图片。</summary>
     private WorkingNote[] _workingNotes = [];
 
+    /// <summary>只有助手明确报告受阻后才在新的一帧进入诊断。未核验的交接优先。</summary>
+    private bool _diagnosisRequested;
+
     /// <summary>观察线程持有最后一次成功加载或提交的跨局经验快照。</summary>
     private ExperienceContext? _experiences;
 
@@ -359,6 +362,22 @@ internal sealed class SupervisorWorker
         return prior;
     }
 
+    /// <summary>从跟踪记录提取切换前的步骤，区分本局和以前运行的帧号。完整历史仍按需查阅。</summary>
+    internal static TaskMarker? PreviousTask(IReadOnlyList<ProgressNote> history, string current)
+    {
+        for (var i = history.Count - 1; i >= 0; i--)
+        {
+            var note = history[i];
+            if (note.State == "complete") break;
+            if (note.TaskUpdate is not { Task: not null } update || string.IsNullOrWhiteSpace(update.Reason)) continue;
+            var step = update.Task.Trim();
+            if (step.Length == 0) break;
+            if (step != current && note.Run is { Length: > 0 } run && note.FrameId is > 0)
+                return new(step, run, note.FrameId.Value);
+        }
+        return null;
+    }
+
     /// <summary>后台处理最新帧，错误退避只影响助手。</summary>
     private async Task RunAsync(CancellationToken token)
     {
@@ -508,18 +527,23 @@ internal sealed class SupervisorWorker
             return Refresh(cancel);
         }
 
+        var lastDelivery = history.FindLast(n => n.Run == History.Run && n.State == "attempt");
+        var stepDeliveries = Volatile.Read(ref _delivered) - _deliveredBeforeStep;
+        var reviewPhase = stepDeliveries > 0 && lastDelivery?.Outcome == "pending"
+            ? AdvisorPhase.Verify : _diagnosisRequested ? AdvisorPhase.Diagnose : AdvisorPhase.Watch;
+        var currentTask = History.Track(null, token);
         var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, snapshot,
             _prefetch, frame.Id, frame.At, _settings.SearchEnabled ? _context.Search : null, Refresh,
-            _context.CanAppend, _context.CanReplan, History.Track(null, token), History.Prerequisite,
+            _context.CanAppend, _context.CanReplan, currentTask, History.Prerequisite,
             History.Unread(snapshot),
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
-            history.FindLast(n => n.Run == History.Run && n.State == "attempt"), WaitRemainingSeconds, _guideReference, _guideRuns,
+            lastDelivery, WaitRemainingSeconds, _guideReference, _guideRuns,
             _lastFailedAttempt,
             History.TrackedTaskFrameId, _context.SessionReference, History.TaskStart,
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
-            _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
+            _stepMemory, stepDeliveries, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
-            _sessionMemory, _inputReview, _experiences, _workingNotes);
+            _sessionMemory, _inputReview, _experiences, _workingNotes, reviewPhase, PreviousTask(history, currentTask));
         var result = await AssessCurrentAsync(input, token);
         if (result is null) return 0;
         token.ThrowIfCancellationRequested();
@@ -532,6 +556,8 @@ internal sealed class SupervisorWorker
         if (result.TaskUpdate is not null || result.State == "complete" || trackedTask.Length > 0) _unverifiedStep = null;
         // 在交接本轮新建议之前划分步骤。重复报出原文不会抹掉已核实的信息。
         var stepChanged = trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite;
+        _diagnosisRequested = result.RequestDiagnosis && reviewPhase != AdvisorPhase.Diagnose &&
+            (reviewPhase != AdvisorPhase.Verify || result.Outcome == "failed" && !stepChanged);
         if (stepChanged)
         {
             _stepMemory = null;
@@ -595,6 +621,7 @@ internal sealed class SupervisorWorker
         // 单纯观察的间隔从最后一张实际画面起算。交接与复查仍从游戏收到建议之后起算。
         if (ticket is null)
         {
+            if (_diagnosisRequested) return 0;
             if (result.NextObservationSeconds is not { } interval || !(interval >= 0 && interval < TimeSpan.MaxValue.TotalSeconds))
                 return null;
             return Math.Max(0, interval - Math.Max(0, _context.Clock.Now - frame.Time));

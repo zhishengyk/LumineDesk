@@ -34,6 +34,12 @@ Under Settings → Task assistant, enter a Chat Completions base URL (such as `h
 - In reasoning mode, one-shot hints follow the current image when the server advertises `advisor_text_v1: true` or `advisor_replan_v1: true` in `/health`. Only the latter requests immediate replanning. Other servers show suggestions in Settings. Delivery does not imply success. Turning off the assistant leaves prior server history intact.
 - Editing a live connection disables the assistant until re-enabled. Avoid running a second guidance relay. User takeover, losing focus and stopping cancel pending work. Completion of a goal does not stop the main loop.
 
+### When the assistant intervenes
+
+The assistant starts with read-only observations every 15 seconds by default. It can adjust that interval. If it reports evidence of a stall or a detour, a fresh diagnostic conversation starts on a new frame. The assistant can look up earlier judgments, failed attempts, notes and guides with `read_context`, or search when enabled. Only a diagnosis can submit a suggestion, with evidence and a visible expected result.
+
+After delivery, the assistant compares the handoff image, executed inputs and latest frame. It cannot send another suggestion during verification. An unresolved result stays under review. A failed attempt can lead to another diagnosis if play is still blocked. When the tracked step changes, the previous step text and frame ID help the assistant check the player's original goal.
+
 ## Screenshot
 
 ![LumineDesk showing AI reasoning, actions, and response latency in Genshin Impact](docs/images/preview.png)

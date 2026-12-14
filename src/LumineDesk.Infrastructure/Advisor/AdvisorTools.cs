@@ -105,13 +105,15 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         {
             type = "text",
             text = "上轮至今已执行（按键或滚轮方向→最后帧）" + JsonSerializer.Serialize(recent, Json) +
-                "。若当前画面提示的键已按过，先用 read_history(kind=interactions,key,count,afterSeconds) 查该键交互前后。已生效就接着做下一步。",
+                (Continuous ? "。可用 read_history(kind=interactions) 核对交互前后。" :
+                "。若当前画面提示的键已按过，先用 read_history(kind=interactions,key,count,afterSeconds) 查该键交互前后。已生效就接着做下一步。"),
         });
     }
 
     /// <summary>显式提供观察起点和跨度，原图是否可查由 trackedTaskFrameId 单独表示。</summary>
     internal object? TaskStart(double at) => input.TaskStart is { } start
-        ? new { start.FrameId, start.GoalChangeAtStart, evidence = CompactNotes ? null : start.Evidence,
+        ? new { start.FrameId, goalChangeAtStart = Continuous ? null : start.GoalChangeAtStart,
+            evidence = Continuous || CompactNotes ? null : start.Evidence,
             elapsedSeconds = Math.Max(0, at - start.At) } : null;
 
     /// <summary>仅记录允许落盘的工具参数、来源与状态。</summary>
@@ -248,7 +250,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         """)!;
 
     /// <summary>仅在本轮具备权限和能力时公开取图等待，调用分发也核实同一条件。</summary>
-    private bool CanInspect => settings.Enabled && settings.AllowTimedWait && input.CanAppend &&
+    private bool CanInspect => input.Phase != AdvisorPhase.Watch && settings.Enabled && settings.AllowTimedWait && input.CanAppend &&
         input.Refresh is not null && input.RefreshWithHold is not null;
 
     /// <summary>允许助手在瞬时界面上暂时释放输入。不改变普通刷新或检索时的自动刷新。</summary>
@@ -344,10 +346,16 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     {
         if (_history is not null) yield return HistoryTools.Schema;
         if (archive is not null && _history is not null && input.GuideRuns is { Count: > 0 }) yield return ArchiveSchema;
-        if (input.WorkingNotes is not null) yield return NotesSchema;
+        if (Continuous) yield return ReadContext;
+        if (input.Refresh is not null) yield return RefreshOptions();
+        if (Observing)
+        {
+            yield return CycleObservation();
+            yield break;
+        }
+        if (input.WorkingNotes is not null) yield return NoteOptions();
         if (ExperienceCount is not null)
             foreach (var tool in MemorySchemas) yield return tool;
-        if (input.Refresh is not null) yield return RefreshOptions();
         if (IsLibrary)
         {
             yield return LocalSearch;
@@ -376,12 +384,12 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             send["function"]!["parameters"]!["properties"]!["reviewHoldSeconds"] = JsonNode.Parse("""
                 {"type":"number","minimum":0,"description":"Optional. To inspect a transient screen, allow nextObservationSeconds for it to appear, then hold input for up to reviewHoldSeconds. Budget more than previousReviewSeconds for your reply. Play resumes on reply, error or expiry. Requires both values."}
                 """);
-            yield return send;
+            yield return AdviceSchema(send);
         }
         else
         {
             yield return Observe;
-            yield return Send;
+            if (!Continuous || input.CanAppend) yield return AdviceSchema(Send);
         }
     }
 
@@ -404,30 +412,33 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     };
 
     /// <summary>可选的公开配图先于实时画面放置，旧来源编号不跨轮。</summary>
-    public void Prefetch(List<object> content, ExecutionFeedback? execution = null)
+    public void Prefetch(List<object> content, ExecutionFeedback? execution = null, HistoryFrame? previous = null)
     {
         var entry = RecalledEntry();
-        if (entry is not null)
+        if (!Continuous && entry is not null)
         {
             var recalled = LibraryResult(entry, input.LastStepSearch!.StepText, false);
             content.Add(new { type = "text", text = "本步已查的本地攻略 " + JsonSerializer.Serialize(recalled, Json) });
         }
-        AppendNotes(content);
+        if (!Continuous) AppendNotes(content);
         if (CanSearch && !IsLibrary && settings.Provider is not (SearchProvider.Community or SearchProvider.Custom) && input.GuideReference is { } saved)
         {
             _reference = saved;
-            content.Add(new { type = "text", text = $"Saved web reference (not live): {saved.Title} / {saved.Caption}" });
-            content.Add(PublicImage(saved.Image));
+            if (!Continuous)
+            {
+                content.Add(new { type = "text", text = $"Saved web reference (not live): {saved.Title} / {saved.Caption}" });
+                content.Add(PublicImage(saved.Image));
+            }
         }
-        Log("start", new { input.TrackedTask, input.Prerequisite, prefetch = input.Prefetch?.Select(TraceRead), provider = CanSearch ? settings.Provider.ToString() : null,
+        Log("start", new { phase = input.Phase.ToString(), input.TrackedTask, input.Prerequisite, prefetch = input.Prefetch?.Select(TraceRead), provider = CanSearch ? settings.Provider.ToString() : null,
             historyFrames = input.History?.Index.Frames.Count,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
             executionBatches = execution?.CompletedBatches, executionSegments = execution?.Segments.Count,
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
             earlierFrame = input.ClosestEarlierView?.FrameId, referenceRevision = Fingerprint(input.SessionReference),
-            comparisonFrame = execution?.DeliveryFrame?.Id ?? input.History?.Comparison?.Earlier.Id,
-            comparisonSeconds = execution?.DeliveryFrame is { } start ? input.At - start.At : input.History?.Comparison?.ElapsedSeconds,
+            comparisonFrame = execution?.DeliveryFrame?.Id ?? previous?.Id ?? input.History?.Comparison?.Earlier.Id,
+            comparisonSeconds = (execution?.DeliveryFrame ?? previous) is { } start ? input.At - start.At : input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
             hasStepMemory = input.StepMemory is not null, hasSessionMemory = input.SessionMemory is not null,
@@ -437,7 +448,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 string.IsNullOrWhiteSpace(input.TrackedTask) && input.LastStepSearch is null,
             previousState = input.PreviousObservation?.State, guideImage = _reference is not null,
             noteKinds = input.WorkingNotes?.GroupBy(n => n.Kind).ToDictionary(g => g.Key, g => g.Count()) });
-        _history?.Prefetch(input.Prefetch ?? [], content);
+        if (input.Phase != AdvisorPhase.Diagnose) _history?.Prefetch(input.Prefetch ?? [], content);
     }
 
     /// <summary>当前工具与检索使用相同的步骤原文字段，仍接受旧模型报告中的 task。</summary>
@@ -468,6 +479,9 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     public Assessment Finish(JsonObject data, bool send = false, bool observe = false)
     {
         var value = data.Deserialize<Report>(Json) ?? throw new JsonException("Missing report");
+        if (send && Continuous && (input.Phase != AdvisorPhase.Diagnose || !input.CanAppend ||
+            string.IsNullOrWhiteSpace(value.Evidence) || string.IsNullOrWhiteSpace(value.Expected)))
+            throw new ArgumentException("Only a diagnosis with evidence and an expected result may send advice.");
         var text = send ? value.Message?.Trim() ?? "" : "";
         if (send && (text.Length == 0 || text.Contains("<|") || text.Contains("|>") ||
             text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
@@ -475,10 +489,13 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         var state = value.State is "blocked" or "complete" or "progress" or "waiting" ? value.State : "unknown";
         var goalChange = string.IsNullOrWhiteSpace(value.GoalChange) ? null : value.GoalChange.Trim();
         if (state is "progress" or "complete" && goalChange is null) state = "unknown";
-        var outcome = PendingDelivery && !string.IsNullOrWhiteSpace(value.Evidence) &&
+        var outcome = (!Continuous || input.Phase == AdvisorPhase.Verify) && PendingDelivery && !string.IsNullOrWhiteSpace(value.Evidence) &&
             value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
+        var diagnose = Observing && state == "blocked" && !string.IsNullOrWhiteSpace(value.Evidence) &&
+            (input.Phase == AdvisorPhase.Watch || outcome == "failed");
+        var after = value.NextObservationSeconds ?? (input.Phase == AdvisorPhase.Watch && !diagnose ? WatchSeconds : (double?)null);
         InputReviewRequest? reviewOnInput = null;
-        if ((send || observe) && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
+        if (!Observing && (send || observe) && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
             data["reviewOnInput"] is { } request)
         {
             if (request is not JsonObject watch || watch["key"]?.GetValue<string>()?.Trim() is not { Length: > 0 } name ||
@@ -497,14 +514,15 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         var adopted = value.SourceIds?.Where(id => id > 0 && id <= _sources.Count).Distinct().ToArray();
         var citations = adopted?.Select(id => Check(id, value.SourceEvidence)).ToArray();
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
-            taskUpdate = update, sourceIds = adopted, citations, value.Expected, value.NextObservationSeconds,
+            taskUpdate = update, sourceIds = adopted, citations, value.Expected, nextObservationSeconds = after,
+            phase = input.Phase.ToString(), requestDiagnosis = diagnose,
             goalChange, reviewHoldSeconds, reviewOnInput });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
-            send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
+            send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, after,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
             Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory, SessionMemory: value.SessionMemory,
-            ReviewOnInput: reviewOnInput);
+            ReviewOnInput: reviewOnInput, RequestDiagnosis: diagnose);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -575,8 +593,11 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 }
                 else if (call.function.name == "send_to_lumine")
                 {
-                    if (requests.Length == 1) return Finish(args, true);
-                    content = "Not sent. Review the tool results and call send_to_lumine separately if desired.";
+                    if (Continuous && (string.IsNullOrWhiteSpace(args["evidence"]?.GetValue<string>()) ||
+                        string.IsNullOrWhiteSpace(args["expected"]?.GetValue<string>())))
+                        content = "Nothing sent. Include current evidence and an observable expected result or use record_observation.";
+                    else if (requests.Length == 1) return Finish(args, true);
+                    else content = "Not sent. Review the tool results and call send_to_lumine separately if desired.";
                 }
                 else
                 {
@@ -647,12 +668,12 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             history = view.History.Index,
             lastDelivery = execution is null ? null : DeliverySummary(execution, view.FrameId, view.At),
             keysSinceDelivery = execution is null ? KeysSinceDelivery(view.History) : null, taskStart = TaskStart(view.At),
-            closestEarlierView = EarlierSummary(view.ClosestEarlierView),
-            newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
+            closestEarlierView = Continuous ? Location(view.ClosestEarlierView) : EarlierSummary(view.ClosestEarlierView),
+            newDecisions = Continuous ? null : (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
         AppendComparison(images, view.History, execution);
         var timing = CanInspect && (input.WaitRemainingSeconds > 0 || view.HoldRemainingSeconds is not null)
             ? "waitRemainingSeconds 是此刻剩余的输入暂停时间，查资料也计时。需要时可用 current_frame(holdSeconds) 重新取图。\n" : "";
-        images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + timing + Review });
+        images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + timing + (Continuous ? "" : Review) });
         images.Add(HistoryTools.Image(view.Jpeg));
         if (execution is null) AppendRecentKeys(images, view.History, view.FrameId);
         return JsonSerializer.Serialize(new { view.FrameId, view.At, view.HoldRemainingSeconds, waitRemainingSeconds,
@@ -744,6 +765,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     {
         switch (name)
         {
+            case "read_context":
+                return ReadPriorContext(args, images);
             case "memory_search":
             case "memory_save":
             case "memory_update":
