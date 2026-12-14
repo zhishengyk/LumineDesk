@@ -20,7 +20,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         stepMemory 记本步最远进度、标志和失败做法，换步清空。sessionMemory 记跨步骤可用的实测经验。省略沿用，空串清除。任务不清可查 task_changes。
         正常推进时单独调用 record_observation。偏离或反复回到原处时，核对历史，换个做法，单独调用 send_to_lumine 说清当前一步和预期变化。不要要求付费、账号变更或现实操作。
         普通 JSON 也只记录观察。state 可填 progress、blocked、waiting、unknown、complete，outcome 可填 success、failed、unknown。
-        对照 taskStart、closestEarlierView 和地标。progress 或 complete 在 goalChange 写明超出此前进度的变化。nextRead 预读历史，nextObservationSeconds 指定观察间隔。
+        对照 taskStart、closestEarlierView 和地标。回到曾到过的位置算恢复，只有超过此前最远进度才填 progress 或 complete 并写 goalChange。nextRead 预读历史，nextObservationSeconds 指定观察间隔。
         """;
 
     /// <summary>本地模式不指示助手尝试在线检索。</summary>
