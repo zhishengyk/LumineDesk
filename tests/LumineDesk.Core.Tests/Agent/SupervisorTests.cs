@@ -132,6 +132,108 @@ public sealed class SupervisorTests
         finally { gate.TrySetResult(); }
     }
 
+    /// <summary>低细节画面恢复后取消过期观察。上游无论响应取消还是迟到返回，都不能改任务或暂停游戏。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SceneReturnSupersedesOnlyTheActiveReview(bool cooperative)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new Replay { Gate = gate, CancelGate = cooperative, Answer = Stuck with
+        {
+            TaskUpdate = new("Old place", "stale"), SessionMemory = "old memory",
+            WaitSeconds = 50, NextObservationSeconds = 90,
+        } };
+        fake.Options.AllowTimedWait = true;
+        var worker = new SupervisorWorker(fake.Context(true) with { IntervalMs = 30000 }, fake.Options);
+        try
+        {
+            worker.Offer(new byte[270], [0], 180);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            Assert.False(worker.NeedsSignature(539));
+            Assert.True(worker.NeedsSignature(540));
+            Assert.Null(worker.Offer(new byte[660], [150], 184));
+            Assert.True(fake.LastToken.IsCancellationRequested);
+            if (!cooperative) gate.SetResult();
+            await WaitUntil(() => worker.NeedsFrame);
+            Assert.Equal(0, fake.Saves);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            Assert.NotEqual("error", worker.Status.Phase);
+            fake.Gate = null;
+            fake.Answer = Stuck;
+            Assert.Null(worker.Offer(new byte[680], [152], 185));
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            Assert.Equal(2, fake.Calls);
+            Assert.Equal(185, fake.LastInput!.FrameId);
+            Assert.Null(fake.LastInput.SessionMemory);
+            Assert.Empty(fake.LastInput.TrackedTask);
+            Assert.Null(fake.LastInput.PreviousObservation);
+            Assert.NotNull(worker.Offer(new byte[700], [150], 186));
+        }
+        finally
+        {
+            gate.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>只拦截签名确认的变化。增长本身只触发一次核对，观察模式不为交接增加采样。</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SizeIncreaseAloneDoesNotCancelAReview(bool append, bool signature)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new Replay { Gate = gate, Answer = Stuck with { Hint = "", NextObservationSeconds = 30 } };
+        var worker = new SupervisorWorker(fake.Context(append), fake.Options);
+        try
+        {
+            worker.Offer(new byte[200], [80], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            Assert.Equal(append, worker.NeedsSignature(400));
+            if (append) worker.Offer(new byte[400], signature ? [90] : [], 2);
+            Assert.False(worker.NeedsSignature(500));
+            Assert.False(fake.LastToken.IsCancellationRequested);
+            gate.SetResult();
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            Assert.False(worker.NeedsFrame);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>一次纯观察答复耗时超过指定间隔时直接取新帧，不额外再等一个周期。</summary>
+    [Fact]
+    public async Task OrdinaryObservationIntervalIncludesModelTime()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fake = new Replay { Gate = gate, Answer = Stuck with { Hint = "", NextObservationSeconds = 8 } };
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            fake.Now = 27;
+            gate.SetResult();
+            await WaitUntil(() => worker.NeedsFrame);
+            Assert.Equal(1, fake.Saves);
+            Assert.True(fake.Returned.Task.IsCompleted);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>助手在中途转场后主动刷新，旧场景的标记不能阻止对新场景的建议。</summary>
     [Fact]
     public async Task FreshFrameResetsIntermediateTransition()
@@ -1058,6 +1160,8 @@ public sealed class SupervisorTests
         internal SupervisorSettings Options { get; } = new() { Enabled = true, BaseUrl = "https://example.com/v1", Model = "test" };
         /// <summary>可选的阻塞门。</summary>
         internal TaskCompletionSource? Gate;
+        /// <summary>模拟能够及时响应取消的服务。默认保留迟到答复。</summary>
+        internal bool CancelGate;
         /// <summary>迟到响应返回的通知。</summary>
         internal TaskCompletionSource Returned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         /// <summary>外部调用令牌。</summary>
@@ -1080,7 +1184,7 @@ public sealed class SupervisorTests
             LastToken = token;
             LastInput = input;
             Interlocked.Increment(ref Calls);
-            if (Gate is not null) await Gate.Task;
+            if (Gate is not null) await (CancelGate ? Gate.Task.WaitAsync(token) : Gate.Task);
             Returned.TrySetResult();
             if (Refresh)
             {

@@ -106,6 +106,12 @@ internal sealed class SupervisorWorker
     /// <summary>独立的停用令牌，随游戏停止一起取消。</summary>
     private readonly CancellationTokenSource _stop;
 
+    /// <summary>只保护观察的登记和取消。持锁时不执行网络、工具或回调。</summary>
+    private readonly Lock _reviewGate = new();
+
+    /// <summary>当前助手请求的取消源。与游戏推理、已交接的建议和普通等待相互独立。</summary>
+    private volatile CancellationTokenSource? _review;
+
     /// <summary>给采集线程的单次建议。</summary>
     private Ticket? _pending;
 
@@ -124,11 +130,17 @@ internal sealed class SupervisorWorker
     /// <summary>图像压缩后缩小到这一字节数时核对一次，避免逐帧计算或反复测同一段加载画面。</summary>
     private int _probeBytes;
 
+    /// <summary>取图后首次增大到两倍时复查签名。只使用原始取图的大小，不以中途缩小的画面为基准。</summary>
+    private int _sampleBytes;
+
+    /// <summary>只在助手尚未答复时检查由低细节画面返回现场的变化。</summary>
+    private bool CheckReturn(int bytes) => _sampleBytes > 0 && bytes / 2 >= _sampleBytes && _review is not null;
+
     /// <summary>上次取图后首次由签名核实的中途转场。模型重新取图时清除。</summary>
     private int? _transitionFrame;
 
     /// <summary>大小变化仅触发采样。是否过期仍由画面签名判定。</summary>
-    internal bool NeedsSignature(int bytes) => NeedsFrame || bytes > 0 && bytes <= _probeBytes;
+    internal bool NeedsSignature(int bytes) => NeedsFrame || bytes > 0 && (bytes <= _probeBytes || CheckReturn(bytes));
 
     /// <summary>等待本轮模型回执的建议。</summary>
     private Ticket? _inflight;
@@ -185,8 +197,15 @@ internal sealed class SupervisorWorker
     internal void Stop()
     {
         _ = _stop.CancelAsync();
+        CancelReview();
         _frames.Writer.TryComplete();
         _ = Completion.ContinueWith(_ => _stop.Dispose(), TaskScheduler.Default);
+    }
+
+    /// <summary>只标记当前观察过期。取消回调在后台执行，采集线程不等待外部服务。</summary>
+    private void CancelReview()
+    {
+        lock (_reviewGate) _ = _review?.CancelAsync();
     }
 
     /// <summary>核对等长的非空签名。用均方根识别大块面板切换，平均绝对差排除小面积闪动。</summary>
@@ -230,23 +249,27 @@ internal sealed class SupervisorWorker
             _observationSignature = signature;
             _observationColors = sample.Colors;
             _transitionFrame = null;
-            _probeBytes = _context.CanAppend ? jpeg.Length / 2 : 0;
+            _sampleBytes = _context.CanAppend ? jpeg.Length : 0;
+            _probeBytes = _sampleBytes / 2;
             _frames.Writer.TryWrite(sample);
         }
         var ticket = Interlocked.Exchange(ref _pending, null);
         if (ticket is null)
         {
-            if (jpeg.Length == 0 || jpeg.Length > _probeBytes) return null;
-            _probeBytes = jpeg.Length / 2;
+            var returned = CheckReturn(jpeg.Length);
+            if (jpeg.Length == 0 || !returned && jpeg.Length > _probeBytes) return null;
+            if (returned) _sampleBytes = 0;
+            else _probeBytes = jpeg.Length / 2;
             if (signature.Length > 0 && signature.Length == _observationSignature.Length &&
                 SceneChanged(_observationSignature, _observationColors, sample))
             {
                 _transitionFrame = frameId;
-                _probeBytes = 0;
+                _probeBytes = _sampleBytes = 0;
+                if (returned) CancelReview();
             }
             return null;
         }
-        _probeBytes = 0;
+        _probeBytes = _sampleBytes = 0;
         // 本轮已经交给推理线程处理。即便校验失败也要恢复，后续的等待由新请求单独设置。
         _inspection = null;
         if (signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
@@ -427,6 +450,22 @@ internal sealed class SupervisorWorker
         finally { _watch = null; }
     }
 
+    /// <summary>一次只执行一轮观察。即使外部服务忽略取消，过期回复也不能进入记忆或交接流程。</summary>
+    private async Task<Assessment?> AssessCurrentAsync(AdvisorInput input, CancellationToken token)
+    {
+        using var review = CancellationTokenSource.CreateLinkedTokenSource(token);
+        lock (_reviewGate) _review = review;
+        Assessment result;
+        try { result = await _context.Model.AssessAsync(_settings, input, review.Token); }
+        catch (OperationCanceledException) when (review.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally { lock (_reviewGate) _review = null; }
+        token.ThrowIfCancellationRequested();
+        return review.IsCancellationRequested ? null : result;
+    }
+
     /// <summary>将历史和采集接口交给模型；只交接显式提交的游戏建议。</summary>
     private async Task<double?> AnalyzeAsync(Sample frame, List<ProgressNote> history, CancellationToken token)
     {
@@ -467,9 +506,10 @@ internal sealed class SupervisorWorker
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
             _sessionMemory, _inputReview);
-        var result = await _context.Model.AssessAsync(_settings, input, token);
-        _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
+        var result = await AssessCurrentAsync(input, token);
+        if (result is null) return 0;
         token.ThrowIfCancellationRequested();
+        _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence,
             result.State == "progress" ? result.GoalChange : null);
@@ -522,7 +562,13 @@ internal sealed class SupervisorWorker
         _recall.Add(history.Count - 1, frame.Signature);
         if (updated >= 0) Persist(updated + 1, history[updated], token);
         Persist(history.Count, history[^1], token);
-        if (ticket is null) return result.NextObservationSeconds;
+        // 单纯观察的间隔从最后一张实际画面起算。交接与复查仍从游戏收到建议之后起算。
+        if (ticket is null)
+        {
+            if (result.NextObservationSeconds is not { } interval || !(interval >= 0 && interval < TimeSpan.MaxValue.TotalSeconds))
+                return null;
+            return Math.Max(0, interval - Math.Max(0, _context.Clock.Now - frame.Time));
+        }
         var (delivered, reason) = await ticket.Receipt.Task.WaitAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (reason is not null)
