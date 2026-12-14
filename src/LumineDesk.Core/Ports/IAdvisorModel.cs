@@ -24,7 +24,7 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0,
     SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null, double? PreviousReviewSeconds = null,
     Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null, string? SessionMemory = null,
-    InputReviewResult? InputReview = null);
+    InputReviewResult? InputReview = null, ExperienceContext? Experiences = null);
 
 /// <summary>一次按输入提前复查的请求，暂停时长为零时只提前观察。</summary>
 public sealed record InputReviewRequest(string Key, double HoldSeconds);
@@ -73,7 +73,7 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null,
     GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
     GuideLookup? Lookup = null, string? StepMemory = null, string? SessionMemory = null,
-    InputReviewRequest? ReviewOnInput = null);
+    InputReviewRequest? ReviewOnInput = null, ExperienceBook? ExperienceChanges = null);
 
 /// <summary>持久化摘要。建议的 SourceFrameId 记录助手依据的最后一帧，FrameId 记录实际交接帧。两者都不保存图片。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
@@ -162,4 +162,10 @@ public interface ITaskMemory
 
     /// <summary>追加观察或按序号更新一条已有尝试。</summary>
     void Append(string scope, int id, ProgressNote note, CancellationToken token);
+
+    /// <summary>加载同一游戏的经验，并标识当前可查的观察历史。</summary>
+    ExperienceContext LoadExperiences(string game, string scope);
+
+    /// <summary>仅当磁盘版本与本轮读取的版本一致时提交整轮的经验编辑。</summary>
+    void SaveExperiences(string game, ExperienceBook changes, CancellationToken token);
 }

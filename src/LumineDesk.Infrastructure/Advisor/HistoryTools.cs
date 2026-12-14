@@ -31,6 +31,9 @@ internal sealed class HistoryTools(IAdvisorHistory history)
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    /// <summary>为经验引用核对当前画面的观察和实发批次，刷新后随历史一起更换。</summary>
+    internal IAdvisorHistory Snapshot => history;
+
     /// <summary>模型主动读取成功的页数。</summary>
     public int Reads { get; private set; }
 

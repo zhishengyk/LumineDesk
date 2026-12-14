@@ -85,6 +85,9 @@ internal sealed class SupervisorWorker
     /// <summary>仅由观察模型明确写入的跨步骤记录。与工作者同寿命，不写入 ProgressNote。</summary>
     private string? _sessionMemory;
 
+    /// <summary>观察线程持有最后一次成功加载或提交的跨局经验快照。</summary>
+    private ExperienceContext? _experiences;
+
     /// <summary>最近一次成功观察的耗时，供助手估计复查用时，绝不直接改变等待时长。</summary>
     private double? _previousReviewSeconds;
 
@@ -363,6 +366,7 @@ internal sealed class SupervisorWorker
             token.ThrowIfCancellationRequested();
             try { history.AddRange(_context.Memory.Load(_scope)); }
             catch (Exception) { _status = _status with { MemoryError = true }; }
+            LoadExperiences();
             if (_settings.SearchEnabled)
             {
                 if (_settings.Provider == SearchProvider.Community)
@@ -514,7 +518,7 @@ internal sealed class SupervisorWorker
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
-            _sessionMemory, _inputReview);
+            _sessionMemory, _inputReview, _experiences);
         var result = await AssessCurrentAsync(input, token);
         if (result is null) return 0;
         token.ThrowIfCancellationRequested();
@@ -570,7 +574,22 @@ internal sealed class SupervisorWorker
         else if (updated >= 0 && history[updated].Outcome == "failed") _lastFailedAttempt = history[updated];
         _recall.Add(history.Count - 1, frame.Signature);
         if (updated >= 0) Persist(updated + 1, history[updated], token);
-        Persist(history.Count, history[^1], token);
+        var recorded = Persist(history.Count, history[^1], token);
+        if (_experiences is not null && result.ExperienceChanges is { } changes)
+        {
+            try
+            {
+                if (recorded && result.TurnId is { Length: > 0 } turn)
+                    changes = LinkObservation(changes, turn, history.Count, result.Outcome);
+                _context.Memory.SaveExperiences(_context.Game, changes, token);
+                _experiences = _experiences with { Book = changes };
+            }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                _status = _status with { MemoryError = true };
+                LoadExperiences();
+            }
+        }
         // 单纯观察的间隔从最后一张实际画面起算。交接与复查仍从游戏收到建议之后起算。
         if (ticket is null)
         {
@@ -599,11 +618,43 @@ internal sealed class SupervisorWorker
         return result.NextObservationSeconds;
     }
 
-    /// <summary>以追加方式保存观察；存储故障不能阻断模型操作。</summary>
-    private void Persist(int id, ProgressNote note, CancellationToken token)
+    /// <summary>经验文件损坏时不开放读写工具，普通观察和历史仍可使用。</summary>
+    private void LoadExperiences()
     {
-        try { _context.Memory.Append(_scope, id, note, token); }
-        catch (Exception) when (!token.IsCancellationRequested) { _status = _status with { MemoryError = true }; }
+        try { _experiences = _context.Memory.LoadExperiences(_context.Game, _scope); }
+        catch (Exception)
+        {
+            _experiences = null;
+            _status = _status with { MemoryError = true };
+        }
+    }
+
+    /// <summary>最新观察写入成功后才填入编号。保留调用工具时的帧，避免后续刷新把来源移到另一张图。</summary>
+    private static ExperienceBook LinkObservation(ExperienceBook book, string turn, int observationId, string outcome)
+    {
+        return book with
+        {
+            Entries = book.Entries.Select(entry => entry with
+            {
+                Evidence = entry.Evidence.Select(e => e.TurnId == turn && e.ObservationId is null && e.Action is null
+                    ? e with { ObservationId = observationId, Outcome = outcome } : e).ToArray(),
+            }).ToArray(),
+        };
+    }
+
+    /// <summary>以追加方式保存观察；存储故障不能阻断模型操作。</summary>
+    private bool Persist(int id, ProgressNote note, CancellationToken token)
+    {
+        try
+        {
+            _context.Memory.Append(_scope, id, note, token);
+            return true;
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            _status = _status with { MemoryError = true };
+            return false;
+        }
     }
 
     /// <summary>保留每次观察，返回需要更新的尝试下标，给模型自主查阅原始时间顺序。</summary>

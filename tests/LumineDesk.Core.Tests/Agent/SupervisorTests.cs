@@ -462,6 +462,38 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>经验只在有效观察结束后提交。新工作者可重新读取，此时步骤和本局笔记均为空。</summary>
+    [Fact]
+    public async Task ExperiencesAreCommittedOnlyAfterAnAcceptedObservation()
+    {
+        var fake = new Replay();
+        var updated = new ExperienceBook(1, 2, [new(1, "title", "when", "how", "verify", [],
+            [new("history", "test", 1, "turn"), new("history", "old", 1, "earlier", 42)])]);
+        for (var i = 1; i <= 2; i++)
+        {
+            fake.Answer = Stuck with { Hint = "", ExperienceChanges = i == 1 ? updated : null,
+                SessionMemory = "temporary", NextObservationSeconds = 0, TurnId = "turn" };
+            var worker = new SupervisorWorker(fake.Context(false), fake.Options);
+            try
+            {
+                await WaitUntil(() => worker.NeedsFrame);
+                Assert.Null(worker.Offer([1], [1], i));
+                await WaitUntil(() => Volatile.Read(ref fake.Saves) == i && worker.NeedsFrame);
+                Assert.Equal(i - 1, fake.LastInput!.Experiences!.Book.Entries.Length);
+                Assert.Null(fake.LastInput.SessionMemory);
+                var evidence = Assert.Single(fake.Book.Entries).Evidence;
+                Assert.Equal(1, evidence[0].ObservationId);
+                Assert.Equal(42, evidence[1].ObservationId);
+                Assert.Null(updated.Entries[0].Evidence[0].ObservationId);
+            }
+            finally
+            {
+                worker.Stop();
+                await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
     /// <summary>仅助手写入的本局记录跨越换步和前置，省略保留、空串清除。新工作者不继承。</summary>
     [Fact]
     public async Task SessionNotesFollowOnlyTheirWorker()
@@ -1103,7 +1135,8 @@ public sealed class SupervisorTests
     [InlineData(AgentState.Stopped)]
     public async Task CancelDropsLateRepliesAndSkipsDisabledCapture(AgentState reason)
     {
-        var fake = new Replay { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var fake = new Replay { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            Answer = Stuck with { ExperienceChanges = new(1, 1, []) } };
         using var session = new SupervisorSession(fake.Context(true), new());
         session.OnStatus(new(AgentState.Running));
         session.Observe(fake, fake, [0]);
@@ -1133,6 +1166,7 @@ public sealed class SupervisorTests
         await fake.Returned.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal("idle", session.Status.Phase);
         Assert.Equal(0, fake.Saves);
+        Assert.Equal(0, fake.Book.Revision);
     }
 
     /// <summary>跨接管保留同局追踪任务，临时目标和普通成功不会改写初始目标或任务。</summary>
@@ -1248,6 +1282,16 @@ public sealed class SupervisorTests
         public Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest query, CancellationToken token) => throw new NotSupportedException();
         /// <inheritdoc />
         public ProgressNote[] Load(string scope) { Interlocked.Increment(ref Loads); return Saved; }
+        /// <summary>跨工作者的经验快照，供回放检查取消和提交行为。</summary>
+        internal ExperienceBook Book = new(0, 1, []);
+        /// <inheritdoc />
+        public ExperienceContext LoadExperiences(string game, string scope) => new("history", Book);
+        /// <inheritdoc />
+        public void SaveExperiences(string game, ExperienceBook changes, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Book = changes;
+        }
         /// <summary>同目标在此前运行保存的观察。</summary>
         internal ProgressNote[] Saved { get; init; } = [];
         /// <inheritdoc />

@@ -14,9 +14,50 @@ public sealed class TaskMemory(string directory) : ITaskMemory
     /// <summary>串行化跨暂停的加载与写入，不在游戏线程访问此锁。</summary>
     private readonly object _gate = new();
 
+    /// <summary>历史引用与原始文件共用同一标识，避免把目标或服务地址复制到经验里。</summary>
+    private static string ScopeId(string scope) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope)));
+
     /// <summary>稳定的作用域文件名。</summary>
-    private string FileName(string scope) =>
-        Path.Combine(directory, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope))) + ".json");
+    private string FileName(string scope) => Path.Combine(directory, ScopeId(scope) + ".json");
+
+    /// <summary>只按游戏隔离经验，与目标、服务地址及模型无关。</summary>
+    private string ExperiencePath(string game) => Path.Combine(directory, "Experiences", ScopeId(game) + ".json");
+
+    /// <summary>新游戏从空目录开始。已有文件的格式或编号异常时保留原件。</summary>
+    private static ExperienceBook ReadBook(string path)
+    {
+        if (!File.Exists(path)) return new(0, 1, []);
+        var book = JsonSerializer.Deserialize<ExperienceBook>(File.ReadAllText(path));
+        if (book is not { Revision: > 0, NextId: > 0, Entries: not null } ||
+            book.Entries.Any(e => e is null || e.Id < 1 || e.Id >= book.NextId ||
+                string.IsNullOrWhiteSpace(e.Title) || string.IsNullOrWhiteSpace(e.Context) ||
+                string.IsNullOrWhiteSpace(e.Experience) || string.IsNullOrWhiteSpace(e.Verification) ||
+                e.Aliases is null || e.Aliases.Any(string.IsNullOrWhiteSpace) ||
+                e.Evidence is not { Length: > 0 } || e.Evidence.Any(r => r is null || string.IsNullOrEmpty(r.HistoryId))) ||
+            book.Entries.DistinctBy(e => e.Id).Count() != book.Entries.Length)
+            throw new InvalidDataException("Invalid experience book.");
+        return book;
+    }
+
+    /// <inheritdoc />
+    public ExperienceContext LoadExperiences(string game, string scope)
+    {
+        lock (_gate) return new(ScopeId(scope), ReadBook(ExperiencePath(game)));
+    }
+
+    /// <inheritdoc />
+    public void SaveExperiences(string game, ExperienceBook changes, CancellationToken token)
+    {
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = ExperiencePath(game);
+            if (ReadBook(path).Revision != changes.Revision - 1)
+                throw new InvalidOperationException("Experience book changed during the observation.");
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(changes), token);
+        }
+    }
 
     /// <inheritdoc />
     public ProgressNote[] Load(string scope)

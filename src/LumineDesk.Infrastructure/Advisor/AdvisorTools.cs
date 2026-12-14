@@ -331,6 +331,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     public IEnumerable<JsonNode> Schemas()
     {
         if (_history is not null) yield return HistoryTools.Schema;
+        if (ExperienceCount is not null)
+            foreach (var tool in MemorySchemas) yield return tool;
         if (input.Refresh is not null) yield return RefreshOptions();
         if (IsLibrary)
         {
@@ -414,6 +416,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
             hasStepMemory = input.StepMemory is not null, hasSessionMemory = input.SessionMemory is not null,
+            experienceCount = ExperienceCount,
             input.StepDeliveries, input.InputReview, stepPassages = StepPassages?.Length ?? 0,
             hasUnverifiedStep = IsCommunity && CanSearch && input.UnverifiedStep is not null &&
                 string.IsNullOrWhiteSpace(input.TrackedTask) && input.LastStepSearch is null,
@@ -725,6 +728,11 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     {
         switch (name)
         {
+            case "memory_search":
+            case "memory_save":
+            case "memory_update":
+            case "memory_delete":
+                return InvokeMemory(name, args);
             case "site_search":
                 return await SearchSitesAsync(args, token).ConfigureAwait(false);
             case "site_read":
