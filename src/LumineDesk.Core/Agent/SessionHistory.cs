@@ -141,16 +141,17 @@ internal sealed class SessionHistory(long? imageBudget = null)
         }
     }
 
-    /// <summary>在日志对象交接给写入线程前提取白名单字段。</summary>
-    internal void Commit(JsonObject record)
+    /// <summary>在交接写入线程前提取执行字段。仅本次确实执行了指定按键时返回该批次编号。</summary>
+    internal int? Commit(JsonObject record, string? reviewKey = null)
     {
-        if (record.GetInt("observation_index") is not { } index) return;
+        if (record.GetInt("observation_index") is not { } index) return null;
         var status = record.GetString("action_status") ?? "unknown";
         var thought = record.GetString("thought");
         var at = record.GetDouble("observation_captured_at_unix") ?? record.GetDouble("inference_started_at_unix") ?? 0;
         lock (_gate)
         {
-            if (index < _first) return;
+            if (index < _first) return null;
+            int? matched = null;
             if (_started.Remove(index, out var batch) && status == "executed")
             {
                 var trace = record["action_continuity"] as JsonObject;
@@ -180,12 +181,15 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 }
                 if (held is not null && extension?.GetDouble("duration_ms") is > 0)
                     foreach (var key in held) _lastExecutedKeyFrame[key] = index + 1;
+                if (reviewKey is not null && _lastExecutedKeyFrame.GetValueOrDefault(reviewKey) == index + 1)
+                    matched = index + 1;
             }
 
             if (!string.IsNullOrWhiteSpace(thought))
             {
                 _decisions.Add(new(index + 1, at, thought, status));
             }
+            return matched;
         }
     }
 

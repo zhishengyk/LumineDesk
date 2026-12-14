@@ -130,7 +130,7 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
     public void OnRecord(JsonObject record)
     {
         // 可选的记录字段格式变化时仅跳过这次采样，协调线程仍按原序交付执行日志。
-        try { _worker?.History.Commit(record); }
+        try { _worker?.Commit(record); }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException) { }
     }
 

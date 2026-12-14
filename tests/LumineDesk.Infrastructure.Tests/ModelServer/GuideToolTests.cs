@@ -723,6 +723,58 @@ public sealed class GuideToolTests
         Assert.Equal(allow && append, request["tools"]!.ToString().Contains("reviewHoldSeconds", StringComparison.Ordinal));
     }
 
+    /// <summary>只允许助手通过独立工具预约一次实际输入后的复查。普通文本不能预约。</summary>
+    [Theory]
+    [InlineData("record_observation", true, true)]
+    [InlineData("send_to_lumine", true, true)]
+    [InlineData("record_observation", false, true)]
+    [InlineData("send_to_lumine", true, false)]
+    [InlineData("plain", true, true)]
+    public async Task InputReviewRequiresAnAuthorizedTool(string tool, bool allow, bool append)
+    {
+        _settings.AllowTimedWait = allow;
+        var request = new { message = "Look", nextObservationSeconds = 18, reviewOnInput = new { key = "K", holdSeconds = 7 } };
+        var reply = tool == "plain" ? JsonSerializer.Serialize(new
+        {
+            choices = new[] { new { message = new { content = JsonSerializer.Serialize(request) } } }
+        }) : Call(tool, request);
+        var handler = new StubHandler().Json("/v1/chat/completions", reply);
+        using var http = new AdvisorHttp(handler);
+        var result = await new AdvisorModel(http).AssessAsync(_settings,
+            new("game", "goal", [1], CanAppend: append, InputReview: new("k", 33)), default);
+        var body = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
+        Assert.Equal(allow && append, body["tools"]!.ToString().Contains("reviewOnInput", StringComparison.Ordinal));
+        var data = JsonNode.Parse(body["messages"]![1]!["content"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal(33, data["inputReview"]!["actionId"]!.GetValue<int>());
+        Assert.Null(result.ReviewHoldSeconds);
+        Assert.Equal(allow && append && tool != "plain" ? new InputReviewRequest("k", 7) : null, result.ReviewOnInput);
+    }
+
+    /// <summary>无效或冲突的复查参数不触发发送，允许助手在同一轮纠正。</summary>
+    [Theory]
+    [InlineData("k", 5, -1, null)]
+    [InlineData("k", -1, 3, null)]
+    [InlineData("unknown-input", 5, 3, null)]
+    [InlineData("k", 5, 3, 4)]
+    public async Task InvalidReviewCanBeCorrected(string key, double hold, double delay, int? other)
+    {
+        _settings.AllowTimedWait = true;
+        var handler = new StubHandler();
+        var retry = Call("record_observation", new { reviewOnInput = new { key = "m", holdSeconds = 0 } });
+        handler.Json("/v1/chat/completions", Call("send_to_lumine", new
+        {
+            message = "Look", nextObservationSeconds = delay, reviewHoldSeconds = other,
+            reviewOnInput = new { key, holdSeconds = hold }
+        }), configure: _ => handler.Json("/v1/chat/completions", retry));
+        using var http = new AdvisorHttp(handler);
+        var result = await new AdvisorModel(http).AssessAsync(_settings,
+            new("game", "goal", [1], CanAppend: true), default);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(new InputReviewRequest("m", 0), result.ReviewOnInput);
+        Assert.Null(result.ReviewHoldSeconds);
+        Assert.Empty(result.Hint);
+    }
+
     /// <summary>普通 JSON 和只读模式均不能发起定时等待。必须由有授权的单独工具调用提交。</summary>
     [Theory]
     [InlineData(true, true, true)]

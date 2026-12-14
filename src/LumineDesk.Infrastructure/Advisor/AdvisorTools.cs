@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
+using LumineDesk.Core.Protocol;
 
 namespace LumineDesk.Infrastructure.Advisor;
 
@@ -319,17 +320,33 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 yield return ForgetImage;
             }
         }
-        yield return Observe;
         if (settings.Enabled && settings.AllowTimedWait && input.CanAppend)
         {
+            yield return WithInputReview(Observe);
             yield return TimedWait;
-            var send = Send.DeepClone();
+            var send = WithInputReview(Send);
             send["function"]!["parameters"]!["properties"]!["reviewHoldSeconds"] = JsonNode.Parse("""
                 {"type":"number","minimum":0,"description":"Optional. To inspect a transient screen, allow nextObservationSeconds for it to appear, then hold input for up to reviewHoldSeconds. Budget more than previousReviewSeconds for your reply. Play resumes on reply, error or expiry. Requires both values."}
                 """);
             yield return send;
         }
-        else yield return Send;
+        else
+        {
+            yield return Observe;
+            yield return Send;
+        }
+    }
+
+    /// <summary>按需复查模型已经执行的输入，不接收指令序列或本机按键。</summary>
+    private static JsonNode WithInputReview(JsonNode source)
+    {
+        var tool = source.DeepClone();
+        tool["function"]!["parameters"]!["properties"]!["reviewOnInput"] = JsonNode.Parse("""
+            {"type":"object","description":"Inspect a brief screen or a repeated mistake before advice would arrive too late. Until nextObservationSeconds, wake early once if Lumine executes key, then pause input for up to holdSeconds while you review. Zero only wakes. No pause on timeout. Omit reviewHoldSeconds when using this.",
+             "properties":{"key":{"type":"string","description":"One keyboard or mouse button name from action history."},"holdSeconds":{"type":"number","minimum":0}},
+             "required":["key","holdSeconds"],"additionalProperties":false}
+            """);
+        return tool;
     }
 
     /// <summary>记录调阅范围和匹配条件类型，不在即时调用或预读日志中复制检索片段。</summary>
@@ -363,7 +380,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
             hasStepMemory = input.StepMemory is not null, hasSessionMemory = input.SessionMemory is not null,
-            input.StepDeliveries, stepPassages = StepPassages?.Length ?? 0,
+            input.StepDeliveries, input.InputReview, stepPassages = StepPassages?.Length ?? 0,
             hasUnverifiedStep = IsCommunity && CanSearch && input.UnverifiedStep is not null &&
                 string.IsNullOrWhiteSpace(input.TrackedTask) && input.LastStepSearch is null,
             previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
@@ -395,7 +412,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     }
 
     /// <summary>只有 send_to_lumine 产生可交接消息，普通 JSON 中出现 message 或 hint 也不会发送。</summary>
-    public Assessment Finish(JsonObject data, bool send = false)
+    public Assessment Finish(JsonObject data, bool send = false, bool observe = false)
     {
         var value = data.Deserialize<Report>(Json) ?? throw new JsonException("Missing report");
         var text = send ? value.Message?.Trim() ?? "" : "";
@@ -407,6 +424,18 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         if (state is "progress" or "complete" && goalChange is null) state = "unknown";
         var outcome = PendingDelivery && !string.IsNullOrWhiteSpace(value.Evidence) &&
             value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
+        InputReviewRequest? reviewOnInput = null;
+        if ((send || observe) && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
+            data["reviewOnInput"] is { } request)
+        {
+            if (request is not JsonObject watch || watch["key"]?.GetValue<string>()?.Trim() is not { Length: > 0 } name ||
+                !KeyNames.TryCanonical(name, out var key) ||
+                watch["holdSeconds"]?.GetValue<double>() is not (>= 0 and < double.PositiveInfinity) ||
+                value.NextObservationSeconds is { } interval && !(interval >= 0 && interval < TimeSpan.MaxValue.TotalSeconds) ||
+                value.ReviewHoldSeconds is not null)
+                throw new ArgumentException("Invalid input review");
+            reviewOnInput = new(key, watch["holdSeconds"]!.GetValue<double>());
+        }
         var reviewHoldSeconds = send && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
             value.NextObservationSeconds is >= 0 and < double.PositiveInfinity &&
             value.ReviewHoldSeconds is > 0 and < double.PositiveInfinity ? value.ReviewHoldSeconds : null;
@@ -416,12 +445,13 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         var citations = adopted?.Select(id => Check(id, value.SourceEvidence)).ToArray();
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
             taskUpdate = update, sourceIds = adopted, citations, value.Expected, value.NextObservationSeconds,
-            goalChange, reviewHoldSeconds });
+            goalChange, reviewHoldSeconds, reviewOnInput });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, value.NextObservationSeconds,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
-            Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory, SessionMemory: value.SessionMemory);
+            Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory, SessionMemory: value.SessionMemory,
+            ReviewOnInput: reviewOnInput);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -487,7 +517,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 }
                 else if (call.function.name == "record_observation")
                 {
-                    if (requests.Length == 1) return Finish(args);
+                    if (requests.Length == 1) return Finish(args, observe: true);
                     content = "Not recorded. Review the results and call record_observation separately if desired.";
                 }
                 else if (call.function.name == "send_to_lumine")

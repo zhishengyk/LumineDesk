@@ -651,6 +651,103 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>长观察间隔可由实际按键提前唤醒一次。未执行的动作、旧批次和其他键无效。</summary>
+    [Theory]
+    [InlineData(true, 8)]
+    [InlineData(false, 8)]
+    [InlineData(false, 0)]
+    public async Task ScheduledInputReviewUsesOnlyTheFirstExecutedMatch(bool send, double seconds)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = send ? "Check" : "",
+            NextObservationSeconds = 90, ReviewOnInput = new("K", seconds) } };
+        fake.Options.AllowTimedWait = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        void CommitBatch(int index, string key, string status)
+        {
+            worker.History.Started(index, [new(0, 0, 0, [key])]);
+            worker.Commit(new() { ["observation_index"] = index, ["action_status"] = status });
+        }
+        try
+        {
+            worker.History.Capture(0, 1, [7]);
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var hint = worker.Offer([2], [0], 2);
+            if (send) worker.Acknowledge(Assert.IsType<AdvisorHint>(hint));
+            else Assert.Null(hint);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0 };
+            CommitBatch(0, "k", "executed");
+            CommitBatch(1, "k", "discarded");
+            CommitBatch(2, "s", "executed");
+            Assert.False(worker.NeedsFrame);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            fake.Now = 10;
+            CommitBatch(3, "k", "executed");
+            CommitBatch(4, "k", "executed");
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([4], [2], 6);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 2);
+            Assert.Equal(new InputReviewResult("k", 4), fake.LastInput!.InputReview);
+            Assert.Equal(seconds, fake.LastInput.WaitRemainingSeconds);
+            Assert.Equal(send ? 1 : 0, worker.Status.Delivered);
+            Assert.Equal(send, fake.LastInput.LastDelivery is not null);
+            fake.Gate.SetResult();
+            await WaitUntil(() => worker.NeedsFrame);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            worker.Offer([5], [2], 7);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 3);
+            Assert.Null(fake.LastInput!.InputReview);
+        }
+        finally
+        {
+            fake.Gate?.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    /// <summary>超时、画面变化、交接失败和关闭等待均不引起暂停。立即停止会取消尚未到期的预约。</summary>
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("changed")]
+    [InlineData("failed")]
+    [InlineData("stop")]
+    [InlineData("disabled")]
+    [InlineData("readonly")]
+    public async Task InputReviewNeverHoldsOnMissOrCancellation(string mode)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = mode == "failed" ? "Go" : "",
+            NextObservationSeconds = mode == "stop" ? 10000000 : 0.04, ReviewOnInput = new("s", 30) } };
+        fake.Options.AllowTimedWait = mode != "disabled";
+        var worker = new SupervisorWorker(fake.Context(mode != "readonly"), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 10 };
+            if (mode is not ("disabled" or "readonly"))
+            {
+                var hint = worker.Offer([2], [mode == "changed" ? 255 : 1], 2);
+                if (mode == "failed") worker.Acknowledge(Assert.IsType<AdvisorHint>(hint), false);
+                else Assert.Null(hint);
+            }
+            if (mode == "stop") return;
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [0], 3);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 2);
+            if (mode == "timeout") Assert.Equal(new InputReviewResult("s", null), fake.LastInput!.InputReview);
+            else Assert.Null(fake.LastInput!.InputReview);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            Assert.Equal(0, worker.Status.Delivered);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
     /// <summary>仅在已授权的成功交接后启动短暂复查。按回执时刻计时，过期后继续运行。</summary>
     [Theory]
     [InlineData(true)]

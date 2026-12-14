@@ -85,7 +85,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
             previousObservation = tools.NoteSummary(input.PreviousObservation),
             lastDelivery = tools.NoteSummary(input.LastDelivery, delivery: true),
             keysSinceDelivery = tools.KeysSinceDelivery(input.History), taskStart = tools.TaskStart(input.At),
-            input.StepMemory, input.SessionMemory, input.StepDeliveries,
+            input.StepMemory, input.SessionMemory, input.StepDeliveries, input.InputReview,
             lastFailedAttempt = tools.FailureSummary(),
             closestEarlierView = tools.EarlierSummary(input.ClosestEarlierView), input.WaitRemainingSeconds,
             previousReviewSeconds = options.AllowTimedWait && input.CanAppend ? input.PreviousReviewSeconds : null,

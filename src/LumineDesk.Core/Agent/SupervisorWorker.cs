@@ -1,6 +1,8 @@
+using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
+using LumineDesk.Core.Protocol;
 
 namespace LumineDesk.Core.Agent;
 
@@ -11,7 +13,8 @@ internal sealed class SupervisorWorker
     private sealed record Sample(byte[] Jpeg, int[] Signature, double Time, int Id, double At, int[] Colors);
 
     /// <summary>只允许消费一次，记录画面前提和后续验证目标。</summary>
-    private sealed record Ticket(AdvisorHint Hint, Sample Frame, double? WaitSeconds, double? ReviewAfter, double? ReviewHold)
+    private sealed record Ticket(AdvisorHint Hint, Sample Frame, double? WaitSeconds, double? ReviewAfter,
+        double? ReviewHold, InputReviewRequest? Review)
     {
         /// <summary>观察者在后台等回执。返回实际交接的帧或未交接原因，不占用推理线程。</summary>
         internal TaskCompletionSource<(Sample Frame, string? Error)> Receipt { get; } =
@@ -20,6 +23,28 @@ internal sealed class SupervisorWorker
 
     /// <summary>显式要求的等待区间。只有复查等待随下一轮观察结束而提前释放。</summary>
     private sealed record WaitWindow(double Start, double End, bool ForReview = false);
+
+    /// <summary>只接受本次交接以后的实际批次。任务延续不占用动作或协调线程。</summary>
+    private sealed record InputWatch(InputReviewRequest Request, int FirstFrame)
+    {
+        /// <summary>命中一次就结束。记录单调时间，以免后台调度延迟延长暂停。</summary>
+        internal TaskCompletionSource<(int Id, double At)> Hit { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>只在两轮之间接收命中通知，随当前工作者销毁。</summary>
+    private volatile InputWatch? _watch;
+
+    /// <summary>仅交给下一轮助手的动作编号，超时则只有请求的键名。</summary>
+    private InputReviewResult? _inputReview;
+
+    /// <summary>复用模型动作的实际执行日志，不接触系统键盘或鼠标。</summary>
+    internal void Commit(JsonObject record)
+    {
+        var watch = _watch;
+        if (History.Commit(record, watch?.Request.Key) is { } id && watch is not null && id >= watch.FirstFrame)
+            watch.Hit.TrySetResult((id, _context.Clock.Now));
+    }
 
     /// <summary>会话依赖。</summary>
     private readonly SupervisorContext _context;
@@ -248,6 +273,13 @@ internal sealed class SupervisorWorker
             ticket.Receipt.TrySetResult((sample, null));
             return null;
         }
+        if (ticket.Review is { } request && ticket.Hint.Text.Length == 0)
+        {
+            // 单纯预约不写入游戏上下文，也不取消其他等待。
+            _watch = new(request, sample.Id);
+            ticket.Receipt.TrySetResult((sample, null));
+            return null;
+        }
         _wait = null;
         // 副本共享同一回执，保留实际携带建议发起请求的帧号。
         Interlocked.Exchange(ref _inflight, ticket with { Frame = sample });
@@ -265,7 +297,9 @@ internal sealed class SupervisorWorker
             ticket.Receipt.TrySetResult((ticket.Frame, "模型请求未确认，建议送达情况未知。"));
             return;
         }
-        if (_settings.AllowTimedWait && ticket.ReviewAfter is >= 0 and < double.PositiveInfinity &&
+        if (ticket.Review is { } request)
+            _watch = new(request, ticket.Frame.Id);
+        else if (_settings.AllowTimedWait && ticket.ReviewAfter is >= 0 and < double.PositiveInfinity &&
             ticket.ReviewHold is > 0 and < double.PositiveInfinity)
         {
             var start = _context.Clock.Now + ticket.ReviewAfter.Value;
@@ -340,14 +374,12 @@ internal sealed class SupervisorWorker
 
                 var remaining = WaitRemainingSeconds;
                 if (remaining > 0 && remaining < delay.TotalSeconds) delay = TimeSpan.FromSeconds(remaining);
-                if (failures > 0) delay = TimeSpan.FromMilliseconds(_context.IntervalMs << failures);
-                // 长等待拆成可取消的计时段，以适配 Task.Delay 的平台计时器范围。
-                while (delay > TimeSpan.FromMilliseconds(int.MaxValue))
+                if (failures > 0)
                 {
-                    await Task.Delay(int.MaxValue, token);
-                    delay -= TimeSpan.FromMilliseconds(int.MaxValue);
+                    _watch = null;
+                    delay = TimeSpan.FromMilliseconds(_context.IntervalMs << failures);
                 }
-                await Task.Delay(delay, token);
+                await WaitForObservationAsync(delay, token);
                 Volatile.Write(ref _sampleRequested, 1);
             }
         }
@@ -355,6 +387,37 @@ internal sealed class SupervisorWorker
         {
             // 停止、失焦与切换配置属于正常退出。
         }
+    }
+
+    /// <summary>一次观察间隔内只复查首个命中的输入。定时到达时按原计划取图，不启动暂停。</summary>
+    private async Task WaitForObservationAsync(TimeSpan delay, CancellationToken token)
+    {
+        var watch = _watch;
+        _inputReview = watch is null ? null : new(watch.Request.Key, null);
+        try
+        {
+            var chunk = TimeSpan.FromMilliseconds(int.MaxValue);
+            while (delay > TimeSpan.Zero)
+            {
+                var part = delay > chunk ? chunk : delay;
+                if (watch is null) await Task.Delay(part, token);
+                else
+                {
+                    try
+                    {
+                        var hit = await watch.Hit.Task.WaitAsync(part, token);
+                        _inputReview = new(watch.Request.Key, hit.Id);
+                        var end = hit.At + watch.Request.HoldSeconds;
+                        if (watch.Request.HoldSeconds > 0 && double.IsFinite(end) && WaitRemainingSeconds == 0)
+                            _wait = new(hit.At, end, ForReview: true);
+                        return;
+                    }
+                    catch (TimeoutException) { /* 本段未命中，剩余时间仍使用原订阅。 */ }
+                }
+                delay -= part;
+            }
+        }
+        finally { _watch = null; }
     }
 
     /// <summary>将历史和采集接口交给模型；只交接显式提交的游戏建议。</summary>
@@ -396,7 +459,7 @@ internal sealed class SupervisorWorker
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
-            _sessionMemory);
+            _sessionMemory, _inputReview);
         var result = await _context.Model.AssessAsync(_settings, input, token);
         _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
         token.ThrowIfCancellationRequested();
@@ -431,10 +494,13 @@ internal sealed class SupervisorWorker
         Ticket? ticket = null;
         var wait = _settings.AllowTimedWait && result.WaitSeconds is >= 0 and < double.PositiveInfinity
             ? result.WaitSeconds : null;
-        if (_context.CanAppend && (wait is not null || !string.IsNullOrWhiteSpace(result.Hint)))
+        var review = _settings.AllowTimedWait && wait is null && result.ReviewHoldSeconds is null &&
+            result.ReviewOnInput is { Key.Length: > 0, HoldSeconds: >= 0 and < double.PositiveInfinity } requested &&
+            KeyNames.TryCanonical(requested.Key, out var key) ? requested with { Key = key } : null;
+        if (_context.CanAppend && (wait is not null || review is not null || !string.IsNullOrWhiteSpace(result.Hint)))
         {
             var hint = new AdvisorHint(result.Hint, _context.CanReplan && result.Replan, result.TurnId);
-            ticket = new Ticket(hint, frame, wait, result.NextObservationSeconds, result.ReviewHoldSeconds);
+            ticket = new Ticket(hint, frame, wait, result.NextObservationSeconds, result.ReviewHoldSeconds, review);
             Interlocked.Exchange(ref _pending, ticket);
         }
 
@@ -460,12 +526,12 @@ internal sealed class SupervisorWorker
             _status = _status with { Hint = "", Evidence = reason };
             return 0;
         }
-        if (wait is null)
+        if (wait is null && ticket.Hint.Text.Length > 0)
         {
             history.Add(new(result.Objective, "", "", ticket.Hint.Text, result.Expected, "pending", "attempt",
                 delivered.At, delivered.Id, History.Run, TurnId: ticket.Hint.TurnId));
             Persist(history.Count, history[^1], token);
-            if (_wait is { } review) return Math.Max(0, review.Start - _context.Clock.Now);
+            if (_wait is { } scheduled) return Math.Max(0, scheduled.Start - _context.Clock.Now);
         }
         return result.NextObservationSeconds;
     }
