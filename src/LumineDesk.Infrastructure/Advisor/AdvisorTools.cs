@@ -233,7 +233,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         {"type":"function","function":{"name":"send_to_lumine",
         "description":"Correct stalled or off-course play with a new in-game instruction. Call alone. By default this interrupts the current plan. Use record_observation for normal progress.",
         "parameters":{"type":"object","properties":{
-          "message":{"type":"string","minLength":1,"description":"Briefly state what to do next. Prefer a stable visual cue as the view may change. Put the visible result in expected."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
+          "message":{"type":"string","minLength":1,"description":"One short, positive instruction for the next action and its visible target. Keep later steps in plan and the success signal in expected."},"replan":{"type":"boolean","description":"Request immediate replanning if supported. Default true."},
           "expected":{"type":"string"},"state":{"type":"string"},"objective":{"type":"string"},
           "stepMemory":{"type":"string","description":"Replace your brief record of completed items, verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
           "sessionMemory":{"type":"string","description":"Replace your brief notes on verified landmarks and results useful across steps this run. Omit to keep, empty to clear."},
