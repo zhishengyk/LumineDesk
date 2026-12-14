@@ -33,6 +33,9 @@ public sealed class SupervisorSettings
     /// <summary>用户自定义的 JSON 搜索接口地址。</summary>
     public string SearchUrl { get; set; } = "";
 
+    /// <summary>联合模式下可选的同网关检索模型。只接收公开的检索词，不接收游戏画面。</summary>
+    public string SearchModel { get; set; } = "";
+
     /// <summary>站内直查的 BWIKI 项目短名，留空不使用该站。</summary>
     public string WikiProject { get; set; } = "";
 
@@ -65,4 +68,6 @@ public enum SearchProvider
     Library,
     /// <summary>仅按需查询已设置的攻略站，不访问本地资料。</summary>
     Community,
+    /// <summary>同时提供站内工具和 Auto 网页工具，来源与检索次序由助手选择。</summary>
+    Unified,
 }

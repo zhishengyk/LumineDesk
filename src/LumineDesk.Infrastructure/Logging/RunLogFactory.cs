@@ -7,7 +7,7 @@ namespace LumineDesk.Infrastructure.Logging;
 /// 创建 JSONL 执行日志，文件名与原版相同：general_game_async_&lt;时间戳&gt;.jsonl。
 /// 创建前按文件名中的时间戳清理较早的运行，只保留最近若干次。
 /// </summary>
-public sealed class RunLogFactory(ILoggerFactory loggerFactory) : IRunLogFactory
+public sealed class RunLogFactory(ILoggerFactory loggerFactory, IFrameArchive? archive = null) : IRunLogFactory
 {
     /// <summary>日志文件名前缀。</summary>
     private const string FilePrefix = "general_game_async_";
@@ -29,7 +29,7 @@ public sealed class RunLogFactory(ILoggerFactory loggerFactory) : IRunLogFactory
         }
 
         path = Path.GetFullPath(Path.Combine(directory, $"{FilePrefix}{DateTime.Now:yyyyMMdd_HHmmss_ffffff}.jsonl"));
-        return new JsonlRunLog(path, loggerFactory.CreateLogger<JsonlRunLog>());
+        return new JsonlRunLog(path, loggerFactory.CreateLogger<JsonlRunLog>(), archive);
     }
 
     /// <summary>

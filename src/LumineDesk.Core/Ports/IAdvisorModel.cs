@@ -24,7 +24,18 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     GuideLookup? LastStepSearch = null, string? StepMemory = null, int StepDeliveries = 0,
     SiteMatch? PreviousSiteMatch = null, PriorStep? UnverifiedStep = null, double? PreviousReviewSeconds = null,
     Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null, string? SessionMemory = null,
-    InputReviewResult? InputReview = null, ExperienceContext? Experiences = null);
+    InputReviewResult? InputReview = null, ExperienceContext? Experiences = null,
+    WorkingNote[]? WorkingNotes = null);
+
+/// <summary>本次运行的助手笔记。事实、假设和失败由模型标注，攻略引文核对原文。图片只在多模态字段传送。</summary>
+public sealed record WorkingNote(string Key, string Kind, string Text, string Step, int FrameId,
+    string? Title = null, string? Url = null, string? Quote = null, string? Caption = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] GuideImage? Image = null, bool Attach = false,
+    string? BeforeQuote = null)
+{
+    /// <summary>即使配图没有常驻，仍可以按笔记名读取。</summary>
+    public bool HasImage => Image is not null;
+}
 
 /// <summary>一次按输入提前复查的请求，暂停时长为零时只提前观察。</summary>
 public sealed record InputReviewRequest(string Key, double HoldSeconds);
@@ -45,7 +56,8 @@ public sealed record GuideLookup(string Query, string? StepText, int? Returned, 
 public sealed record SitePassage(string Title, string Text, bool Exact,
     [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyDictionary<int, GuideFigure>? Figures = null,
     IReadOnlyDictionary<int, int>? ImageReads = null,
-    [property: System.Text.Json.Serialization.JsonIgnore] SiteContinuation? Following = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] SiteContinuation? Following = null,
+    string? Url = null);
 
 /// <summary>命中图文后紧接的段落，可能属于另一阶段。仅在助手请求展开该节时展示。</summary>
 public sealed record SiteContinuation(string Text,
@@ -73,7 +85,8 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, double? WaitSeconds = null,
     GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
     GuideLookup? Lookup = null, string? StepMemory = null, string? SessionMemory = null,
-    InputReviewRequest? ReviewOnInput = null, ExperienceBook? ExperienceChanges = null);
+    InputReviewRequest? ReviewOnInput = null, ExperienceBook? ExperienceChanges = null,
+    WorkingNote[]? WorkingNotes = null);
 
 /// <summary>持久化摘要。建议的 SourceFrameId 记录助手依据的最后一帧，FrameId 记录实际交接帧。两者都不保存图片。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
@@ -104,7 +117,7 @@ public sealed record GuideImage(string MediaType, byte[] Content);
 
 /// <summary>所有检索参数由模型选择。未指定数量时沿用所选服务的默认值。</summary>
 public sealed record GuideRequest(string Query, int? Count = null, string? Objective = null, int? Page = null,
-    int? Depth = null, string[]? Engines = null);
+    int? Depth = null, string[]? Engines = null, string? Route = null);
 
 /// <summary>本机插件公开的网页搜索引擎和配置条件。只传变量名，不含变量值。</summary>
 public sealed record GuideEngine(string Id, string Mode, bool Configured, string[] Requirements);

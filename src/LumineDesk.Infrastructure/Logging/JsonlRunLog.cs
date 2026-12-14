@@ -54,6 +54,9 @@ public sealed class JsonlRunLog : IRunLog
     /// <summary>日志。</summary>
     private readonly ILogger _logger;
 
+    /// <summary>可选的本地请求编号索引。只在日志线程上更新。</summary>
+    private readonly IFrameArchive? _archive;
+
     /// <summary>事件文件，只在写入线程上使用。</summary>
     private FileStream? _eventStream;
 
@@ -64,10 +67,11 @@ public sealed class JsonlRunLog : IRunLog
     private bool _closed;
 
     /// <summary>以追加方式打开日志文件并启动写入线程。</summary>
-    public JsonlRunLog(string path, ILogger logger)
+    public JsonlRunLog(string path, ILogger logger, IFrameArchive? archive = null)
     {
         _path = path;
         _logger = logger;
+        _archive = archive;
         _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 1 << 16);
         _thread = new Thread(Write) { Name = "lumine-log", IsBackground = true, Priority = ThreadPriority.BelowNormal };
         _thread.Start();
@@ -151,6 +155,7 @@ public sealed class JsonlRunLog : IRunLog
                     continue;
                 }
 
+                record.Remove("advisor_run_id", out var run);
                 var row = RecordFormatter.Format(record, step, actionIndex);
                 row.WriteTo(writer, SerializerOptions);
                 writer.Flush();
@@ -158,6 +163,18 @@ public sealed class JsonlRunLog : IRunLog
                 _stream.WriteByte((byte)'\n');
                 _stream.Flush();
                 LogStep(row);
+                if (_archive is not null && Guid.TryParseExact(run?.ToString(), "N", out var runId))
+                {
+                    try
+                    {
+                        if (Guid.TryParseExact(row["transport_timing"]?["request_id"]?.ToString(), "N", out var request))
+                            _archive.Index(runId, step, request);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning("Frame index unavailable for step {Step} ({Reason})", step, ex.GetType().Name);
+                    }
+                }
             }
         }
         catch (Exception exception)

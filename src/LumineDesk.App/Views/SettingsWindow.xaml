@@ -159,6 +159,7 @@
                                     <ComboBoxItem Content="{l:Tr supervisor.custom}" />
                                     <ComboBoxItem Content="{l:Tr supervisor.library}" />
                                     <ComboBoxItem Content="{l:Tr supervisor.community}" />
+                                    <ComboBoxItem Content="{l:Tr supervisor.unified}" />
                                 </ComboBox>
                                 <StackPanel Visibility="{Binding UseCommunity, Converter={StaticResource BoolToVisibility}}">
                                     <TextBlock Text="{l:Tr supervisor.wikiProject}" />
@@ -168,6 +169,11 @@
                                     <ui:TextBox Margin="0,2,0,6" PlaceholderText="2"
                                                 Text="{Binding ForumGameId, UpdateSourceTrigger=PropertyChanged}" />
                                     <TextBlock TextWrapping="Wrap" Style="{StaticResource Caption}" Text="{l:Tr supervisor.communityNote}" />
+                                </StackPanel>
+                                <StackPanel Visibility="{Binding UseUnified, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Text="{l:Tr supervisor.searchModel}" TextWrapping="Wrap" />
+                                    <ui:TextBox Margin="0,2,0,6" Text="{Binding SearchModel, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBlock Text="{l:Tr supervisor.extraSearch}" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <ui:TextBox Margin="0,0,0,6" PlaceholderText="https://example.com/search"
                                             Visibility="{Binding UseCustomSearch, Converter={StaticResource BoolToVisibility}}"

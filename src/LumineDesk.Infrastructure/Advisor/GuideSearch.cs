@@ -6,7 +6,7 @@ using LumineDesk.Core.Ports;
 
 namespace LumineDesk.Infrastructure.Advisor;
 
-/// <summary>显式选择检索渠道。只有 Auto 在模型原生搜索无结果时继续 FreeResearch。</summary>
+/// <summary>显式选择检索渠道。Auto 和联合模式在模型原生搜索无结果时继续 FreeResearch。</summary>
 public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = null) : IGuideSearch
 {
     /// <summary>本机插件只在实际请求时启动。</summary>
@@ -18,13 +18,13 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
 
     /// <inheritdoc />
     public Task<GuideEngine[]> EnginesAsync(SupervisorSettings options, CancellationToken token) =>
-        options.Enabled && options.SearchEnabled && options.Provider is SearchProvider.Auto or SearchProvider.FreeResearch
+        options.Enabled && options.SearchEnabled && options.Provider is SearchProvider.Auto or SearchProvider.FreeResearch or SearchProvider.Unified
             ? _free.EnginesAsync(token) : Task.FromResult(Array.Empty<GuideEngine>());
 
     /// <inheritdoc />
     public async Task<GuideSource[]> FindAsync(SupervisorSettings options, GuideRequest request, CancellationToken token)
     {
-        if (!options.Enabled || !options.SearchEnabled || options.Provider == SearchProvider.Library) return [];
+        if (!options.Enabled || !options.SearchEnabled || options.Provider is SearchProvider.Library or SearchProvider.Community) return [];
         token.ThrowIfCancellationRequested();
         if (!IsPublicQuery(request)) throw new ArgumentException("Invalid or private query");
 
@@ -35,17 +35,30 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
             return (request.Count is { } count ? valid.Take(count) : valid).ToArray();
         }
 
-        if (request.Engines is not null)
+        if (request.Route is not null && (options.Provider != SearchProvider.Unified ||
+            request.Route is not ("auto" or "free" or "custom" or "chat" or "responses") ||
+            request.Engines is not null && request.Route is not ("auto" or "free")))
+            throw new ArgumentException("Choose a configured search route.");
+        if (request.Route is "chat" or "responses")
         {
-            if (options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch))
+            if (string.IsNullOrWhiteSpace(options.SearchModel)) throw new ArgumentException("Search model not configured.");
+            var selected = options.Copy();
+            selected.Model = options.SearchModel.Trim();
+            return request.Route == "chat"
+                ? Results(await LinkedSearchAsync(selected, request, token).ConfigureAwait(false), "ChatLink")
+                : Results(await NativeAsync(selected, request, token).ConfigureAwait(false), "Native");
+        }
+        if (request.Engines is not null || request.Route == "free")
+        {
+            if (options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch or SearchProvider.Unified))
                 throw new ArgumentException("Explicit engines require FreeResearch.");
             return Results(await _free.SearchAsync(request, token).ConfigureAwait(false), "FreeResearch");
         }
 
-        if (options.Provider == SearchProvider.Custom)
+        if (options.Provider == SearchProvider.Custom || request.Route == "custom")
             return Results(await CustomAsync(options.SearchUrl, request, token).ConfigureAwait(false), "Custom");
 
-        if (options.Provider == SearchProvider.Auto)
+        if (options.Provider is SearchProvider.Auto or SearchProvider.Unified)
         {
             try
             {
@@ -75,7 +88,7 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
     public Task<GuidePage> ReadPageAsync(SupervisorSettings options, GuideSource source, int offset, int? maxCharacters,
         CancellationToken token)
     {
-        if (!options.Enabled || !options.SearchEnabled || options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch) ||
+        if (!options.Enabled || !options.SearchEnabled || options.Provider is not (SearchProvider.Auto or SearchProvider.FreeResearch or SearchProvider.Unified) ||
             !Fetchable(source) || offset < 0 || maxCharacters is <= 0)
             throw new ArgumentException("Invalid fetch");
         return _free.ReadPageAsync(source.Url, offset, maxCharacters, token);
@@ -83,7 +96,7 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
 
     /// <summary>本轮检索和本地复用的公开来源共用相同的地址校验。</summary>
     internal static bool Fetchable(GuideSource source) =>
-        source.Via is "FreeResearch" or "FreeResearchCache" && PublicUrl(source.Url);
+        source.Via is "FreeResearch" or "FreeResearchCache" or "Native" or "ChatLink" or "Custom" && PublicUrl(source.Url);
 
     /// <summary>验证公开检索参数，不限制搜索词长度和自然语言标点。</summary>
     public static bool IsPublicQuery(GuideRequest request) =>
@@ -106,6 +119,7 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
         {
             model = settings.Model.Trim(), store = false,
             tools = new[] { new { type = "web_search" } },
+            include = new[] { "web_search_call.action.sources" },
             input = "Search for public gameplay guides and cite each source with a URL. " +
                 (query.Count is { } count ? $"Requested number of sources: {count}. " : "") +
                 query.Query + " " + query.Objective,
@@ -145,7 +159,36 @@ public sealed class GuideSearch(AdvisorHttp http, IFreeResearch? freeResearch = 
             }
         }
 
+        // 部分 Responses 网关只在完成的工具调用中提供来源。优先保留上面含正文的引用。
+        foreach (var call in output.OfType<JsonObject>().Where(n => n["type"]?.ToString() == "web_search_call"
+                     && n["status"]?.ToString() == "completed"))
+        {
+            if (call["action"] is not JsonObject action) continue;
+            if (action["sources"] is JsonArray sources)
+                foreach (var item in sources.OfType<JsonObject>())
+                    if (item["url"]?.ToString() is { } url)
+                        results.Add(new(item["title"]?.ToString() ?? "", url, item["snippet"]?.ToString() ?? ""));
+            if (action["type"]?.ToString() == "open_page" && action["url"]?.ToString() is { } page)
+                results.Add(new("", page, ""));
+        }
         return results;
+    }
+
+    /// <summary>非流式检索模型可返回 Markdown 链接。只列为待核对的线索，不把生成的回答视为网页原文。</summary>
+    private async Task<List<GuideSource>> LinkedSearchAsync(SupervisorSettings settings, GuideRequest query,
+        CancellationToken token)
+    {
+        var count = query.Count is { } n ? $"Up to {n} sources." : "";
+        var question = $"Find public game guides. Return one [page title](https://...) link per line. {count}\n" +
+                       query.Query + "\n" + query.Objective;
+        var raw = await http.ModelAsync(settings, "chat/completions", new
+        {
+            model = settings.Model, stream = false, messages = new[] { new { role = "user", content = question } },
+        }, token).ConfigureAwait(false);
+        var text = JsonNode.Parse(raw)?["choices"]?[0]?["message"]?["content"]?.ToString() ?? "";
+        var links = Regex.Matches(text, @"\[([^\]\r\n]*)\]\((https?://[^\s<>()]+)\)",
+            RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+        return links.Select(match => new GuideSource(match.Groups[1].Value, match.Groups[2].Value, "")).ToList();
     }
 
     /// <summary>按模型请求翻页；服务没有更多唯一结果、未指定条数或达到请求条数时返回。</summary>

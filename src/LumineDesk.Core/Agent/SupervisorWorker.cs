@@ -85,6 +85,9 @@ internal sealed class SupervisorWorker
     /// <summary>仅由观察模型明确写入的跨步骤记录。与工作者同寿命，不写入 ProgressNote。</summary>
     private string? _sessionMemory;
 
+    /// <summary>只接受当前工作者成功结束的观察所提交的笔记，新运行不继承旧的路线或图片。</summary>
+    private WorkingNote[] _workingNotes = [];
+
     /// <summary>观察线程持有最后一次成功加载或提交的跨局经验快照。</summary>
     private ExperienceContext? _experiences;
 
@@ -367,13 +370,11 @@ internal sealed class SupervisorWorker
             try { history.AddRange(_context.Memory.Load(_scope)); }
             catch (Exception) { _status = _status with { MemoryError = true }; }
             LoadExperiences();
-            if (_settings.SearchEnabled)
-            {
-                if (_settings.Provider == SearchProvider.Community)
-                    _unverifiedStep = PreviousStep(history, History.Run);
-                foreach (var run in history.Select(n => n.Run).Append(History.Run))
-                    if (Guid.TryParseExact(run, "N", out var id)) _guideRuns.Add(id);
-            }
+            if (_settings.SearchEnabled && _settings.Provider is SearchProvider.Community or SearchProvider.Unified)
+                _unverifiedStep = PreviousStep(history, History.Run);
+            // 原图回看和检索结果复用使用同一份按游戏、目标、端点及模型隔离的历史白名单。
+            foreach (var run in history.Select(n => n.Run).Append(History.Run))
+                if (Guid.TryParseExact(run, "N", out var id)) _guideRuns.Add(id);
 
             double? reviewAfter = null;
             await foreach (var frame in _frames.Reader.ReadAllAsync(token))
@@ -518,7 +519,7 @@ internal sealed class SupervisorWorker
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
             _stepMemory, Volatile.Read(ref _delivered) - _deliveredBeforeStep, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
-            _sessionMemory, _inputReview, _experiences);
+            _sessionMemory, _inputReview, _experiences, _workingNotes);
         var result = await AssessCurrentAsync(input, token);
         if (result is null) return 0;
         token.ThrowIfCancellationRequested();
@@ -527,6 +528,7 @@ internal sealed class SupervisorWorker
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence,
             result.State == "progress" ? result.GoalChange : null);
         _prefetch = result.NextRead;
+        if (result.WorkingNotes is { } notes) _workingNotes = notes;
         if (result.TaskUpdate is not null || result.State == "complete" || trackedTask.Length > 0) _unverifiedStep = null;
         // 在交接本轮新建议之前划分步骤。重复报出原文不会抹掉已核实的信息。
         var stepChanged = trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite;

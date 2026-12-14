@@ -8,7 +8,7 @@ namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>一次观察持有一套授权接口，搜索结果编号只在该轮内有效。</summary>
 internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null,
-    GuideLibrary? library = null, IGuideImageEncoder? guideEncoder = null)
+    GuideLibrary? library = null, IGuideImageEncoder? guideEncoder = null, IFrameArchive? archive = null)
 {
     /// <summary>从查询贯穿到推理回执的单轮编号。</summary>
     private readonly string _turn = Guid.NewGuid().ToString("N");
@@ -25,7 +25,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     /// <summary>用本步真实工具记录提示检索状态，不替模型选择查询或触发操作。</summary>
     internal string Review => "对照前后画面、固定地标和距离区分转镜头、接近和到达。画面重叠不代表到达。可查 task_changes。" +
         (UnsentPlan ? "上轮计划未交给 Lumine。要纠偏请单独调用 send_to_lumine。" : "") +
-        (!CanSearch ? "" : IsLibrary ? LibraryReview : IsCommunity ? SiteReview : (_lookup ?? input.LastStepSearch) switch
+        (!CanSearch ? "" : IsLibrary ? LibraryReview : settings.Provider == SearchProvider.Unified ? CombinedReview :
+         IsCommunity ? SiteReview : (_lookup ?? input.LastStepSearch) switch
         {
             null => "本步暂无检索记录。新步骤或重回原处时优先用 web_search 核实攻略。",
             { Returned: null } => "上次检索未拿到结果。",
@@ -182,7 +183,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         """)!;
 
     /// <summary>只有可用本地检索记录的任务才提供复用参数。自定义服务的参数保持不变。</summary>
-    private bool CanReuse => CanSearch && settings.Provider is SearchProvider.Auto or SearchProvider.FreeResearch &&
+    private bool CanReuse => CanSearch && settings.Provider is SearchProvider.Auto or SearchProvider.FreeResearch or SearchProvider.Unified &&
         trace is not null && input.GuideRuns is { Count: > 0 };
 
     /// <summary>本机查询已安装插件的引擎，不联网，不返回任何密钥或地址。</summary>
@@ -197,6 +198,17 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     {
         if (settings.Provider == SearchProvider.Custom) return Search;
         var tool = Search.DeepClone();
+        if (settings.Provider == SearchProvider.Unified)
+        {
+            var routes = new List<string> { "auto", "free" };
+            if (SupervisorSettings.ValidEndpoint(settings.SearchUrl)) routes.Add("custom");
+            if (!string.IsNullOrWhiteSpace(settings.SearchModel)) routes.AddRange(["responses", "chat"]);
+            tool["function"]!["parameters"]!["properties"]!["route"] = new JsonObject
+            {
+                ["type"] = "string", ["enum"] = JsonSerializer.SerializeToNode(routes),
+                ["description"] = "Auto uses the visual model's native search then FreeResearch. Free calls FreeResearch directly. When configured, custom uses the JSON search service, responses or chat calls the dedicated search model on this gateway. Chat links require verification.",
+            };
+        }
         tool["function"]!["parameters"]!["properties"]!["engines"] = JsonNode.Parse("""
             {"type":"array","items":{"type":"string"},"minItems":1,
             "description":"Optional. Search only these configured IDs from list_search_engines, overriding automatic routing and depth."}
@@ -331,6 +343,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     public IEnumerable<JsonNode> Schemas()
     {
         if (_history is not null) yield return HistoryTools.Schema;
+        if (archive is not null && _history is not null && input.GuideRuns is { Count: > 0 }) yield return ArchiveSchema;
+        if (input.WorkingNotes is not null) yield return NotesSchema;
         if (ExperienceCount is not null)
             foreach (var tool in MemorySchemas) yield return tool;
         if (input.Refresh is not null) yield return RefreshOptions();
@@ -344,7 +358,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             yield return SiteSearch;
             yield return SiteRead;
         }
-        else if (CanSearch)
+        if (CanSearch && !IsLibrary && settings.Provider != SearchProvider.Community)
         {
             yield return SearchOptions();
             if (settings.Provider != SearchProvider.Custom)
@@ -398,7 +412,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             var recalled = LibraryResult(entry, input.LastStepSearch!.StepText, false);
             content.Add(new { type = "text", text = "本步已查的本地攻略 " + JsonSerializer.Serialize(recalled, Json) });
         }
-        if (CanSearch && !IsLibrary && !IsCommunity && settings.Provider != SearchProvider.Custom && input.GuideReference is { } saved)
+        AppendNotes(content);
+        if (CanSearch && !IsLibrary && settings.Provider is not (SearchProvider.Community or SearchProvider.Custom) && input.GuideReference is { } saved)
         {
             _reference = saved;
             content.Add(new { type = "text", text = $"Saved web reference (not live): {saved.Title} / {saved.Caption}" });
@@ -420,7 +435,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             input.StepDeliveries, input.InputReview, stepPassages = StepPassages?.Length ?? 0,
             hasUnverifiedStep = IsCommunity && CanSearch && input.UnverifiedStep is not null &&
                 string.IsNullOrWhiteSpace(input.TrackedTask) && input.LastStepSearch is null,
-            previousState = input.PreviousObservation?.State, guideImage = _reference is not null });
+            previousState = input.PreviousObservation?.State, guideImage = _reference is not null,
+            noteKinds = input.WorkingNotes?.GroupBy(n => n.Kind).ToDictionary(g => g.Key, g => g.Count()) });
         _history?.Prefetch(input.Prefetch ?? [], content);
     }
 
@@ -646,7 +662,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     /// <summary>正常检索保持服务优先级。复用仅返回同一任务的公开结果，取消时不进入回退。</summary>
     private async Task<GuideSource[]> SearchAsync(GuideRequest request, string? step, bool savedOnly, CancellationToken token)
     {
-        if (!CanReuse || request.Engines is not null)
+        if (!CanReuse || request.Engines is not null || request.Route is not (null or "auto" or "free"))
         {
             if (savedOnly) throw new ArgumentException("No saved search available.");
             return await input.Search!.FindAsync(settings, request, token).ConfigureAwait(false);
@@ -733,6 +749,10 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             case "memory_update":
             case "memory_delete":
                 return InvokeMemory(name, args);
+            case "archive_frames":
+                return await ReadArchiveAsync(args, images, token).ConfigureAwait(false);
+            case "work_notes":
+                return EditNotes(args, images);
             case "site_search":
                 return await SearchSitesAsync(args, token).ConfigureAwait(false);
             case "site_read":
@@ -772,7 +792,11 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 _webCalls++;
                 var savedOnly = args["savedOnly"]?.GetValue<bool>() ?? false;
                 Log("web_search", new { call = _webCalls, request, stepText = step, savedOnly });
+                var prior = _lookup ?? _viewedPassages ?? input.LastStepSearch;
                 _lookup = new(request.Query, step, null, null, savedOnly);
+                if (settings.Provider == SearchProvider.Unified && prior?.Passages is { Length: > 0 } &&
+                    (string.IsNullOrWhiteSpace(step) || prior.StepText == step))
+                    _lookup = _lookup with { StepText = prior.StepText, Passages = prior.Passages, Match = prior.Match };
                 var hits = await SearchAsync(request, step, savedOnly, token).ConfigureAwait(false);
                 var start = _sources.Count;
                 _sources.AddRange(hits);
@@ -791,7 +815,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 {
                     stepText = step, matchingSourceIds,
                     returned = hits.Length,
-                    results = hits.Select((s, index) => new { sourceId = start + index + 1, s.Title, s.Url, s.Snippet, s.Via, s.Engine, fetchable = GuideSearch.Fetchable(s) }),
+                    results = hits.Select((s, index) => new { sourceId = start + index + 1, s.Title, s.Url, s.Snippet, s.Via, s.Engine,
+                        fetchable = settings.Provider != SearchProvider.Custom && GuideSearch.Fetchable(s) }),
                 };
                 _lookup = _lookup with { Returned = hits.Length, TitleOrSnippetMatches = matchingSourceIds?.Count };
                 Log("search_results", new { call = _webCalls, matchingSourceIds, results.returned, results.results });
@@ -819,6 +844,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 fragments.Add(body);
                 var label = _stepText.GetValueOrDefault(sourceId);
                 bool? containsStep = label is null ? null : body.Contains(label, StringComparison.OrdinalIgnoreCase);
+                RememberSection(sourceId, body, label);
                 Log("page_read", new { call = _webCalls, sourceId, offset, characters = body.Length, containsStep, figures = figures.Length });
                 return JsonSerializer.Serialize(new { sourceId, offset, stepText = label, containsStep, body, figures }, Json);
             default:
@@ -835,6 +861,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         _webCalls++;
         var source = await page[imageId - 1].Read(token).ConfigureAwait(false);
         var image = await PrepareImageAsync(source, original, token).ConfigureAwait(false);
+        _seenImages[(sourceId, imageId)] = new(_sources[sourceId - 1].Title, page[imageId - 1].Caption, image);
         if (remember) _reference = new(_sources[sourceId - 1].Title, page[imageId - 1].Caption, image);
         images.Add(GuideLabel($"sourceId {sourceId}", imageId, page[imageId - 1].Caption));
         images.Add(PublicImage(image));

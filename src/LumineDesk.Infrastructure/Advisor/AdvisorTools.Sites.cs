@@ -9,7 +9,7 @@ namespace LumineDesk.Infrastructure.Advisor;
 internal sealed partial class AdvisorTools
 {
     /// <summary>只有用户选择直查模式时才提供专用的工具定义。</summary>
-    internal bool IsCommunity => settings.Provider == SearchProvider.Community;
+    internal bool IsCommunity => settings.Provider is SearchProvider.Community or SearchProvider.Unified;
 
     /// <summary>按本轮来源保管读页能力，助手无法传入链接。</summary>
     private readonly Dictionary<int, SiteArticle> _articles = [];
@@ -80,7 +80,7 @@ internal sealed partial class AdvisorTools
                 ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return notice + "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
                 "\n可用 read_history(kind=observations,find=地标,count=条数) 比较历次结果。" + figures +
-                "攻略太笼统或反复受阻时，用 site_search(topic) 单查具体障碍。";
+                (settings.Provider == SearchProvider.Unified ? "" : "攻略太笼统或反复受阻时，用 site_search(topic) 单查具体障碍。");
         }
     }
 
@@ -158,6 +158,7 @@ internal sealed partial class AdvisorTools
             var id = _sources.Count + 1;
             _sources.Add(source);
             _articles.Add(id, article);
+            if (!keep) _skipSections.Add(id);
             if (!string.IsNullOrWhiteSpace(step)) _stepText.Add(id, step);
             var match = !string.IsNullOrWhiteSpace(step) && (source.Snippet.Contains(step, StringComparison.OrdinalIgnoreCase)
                 || source.Title.Contains(step, StringComparison.OrdinalIgnoreCase));
@@ -173,7 +174,7 @@ internal sealed partial class AdvisorTools
             r.Snippet.Contains(word, StringComparison.OrdinalIgnoreCase))) : null;
         var sections = keep && !string.IsNullOrWhiteSpace(step) ? response.Articles
             .Where(a => a.HasSection).Select(a => new SitePassage(a.Source.Title, a.Source.Snippet,
-                a.RelatedLine is null, a.SectionFigures, Following: a.Following))
+                a.RelatedLine is null, a.SectionFigures, Following: a.Following, Url: a.Source.Url))
             .ToArray() : [];
         // 只在原步骤、原关键词的站点故障时保留最近收据。新来源和命中数始终只统计本次返回。
         var retained = keep && !isTopic && results.Length == 0 &&
@@ -181,6 +182,10 @@ internal sealed partial class AdvisorTools
             !string.IsNullOrWhiteSpace(step) && step == input.TrackedTask &&
             previous is { Passages.Length: > 0 } && previous.StepText == step &&
             string.Equals(previous.Query, keyword, StringComparison.OrdinalIgnoreCase) ? previous : null;
+        if (keep && !isTopic && settings.Provider == SearchProvider.Unified && sections.Length == 0 &&
+            !string.IsNullOrWhiteSpace(step) && previous?.StepText == step && previous.Query == keyword &&
+            previous.Passages is { Length: > 0 } && (response.Match is null || response.Match.Title == previous.Match?.Title))
+            retained = previous;
         var retainedSections = retained?.Passages?.Length ?? 0;
         if (!isTopic && _lookup is not null)
             _lookup = _lookup with { Returned = results.Length, TitleOrSnippetMatches = string.IsNullOrWhiteSpace(step) ? null : matches,
@@ -261,6 +266,7 @@ internal sealed partial class AdvisorTools
             _webCalls++;
             var source = await selected.Read(token).ConfigureAwait(false);
             var photo = await PrepareImageAsync(source, original, token).ConfigureAwait(false);
+            _seenImages[(-slot, figure)] = new(current.Title, selected.Caption, photo);
             var updated = passages.ToArray();
             var counts = current.ImageReads is { } prior ? new Dictionary<int, int>(prior) : [];
             counts[figure] = counts.GetValueOrDefault(figure) + 1;
@@ -306,6 +312,7 @@ internal sealed partial class AdvisorTools
         fragments.Add(text);
         var figures = document.Figures.Select((f, i) => new { imageId = i + 1, f.Caption }).ToArray();
         var match = _stepText.TryGetValue(id, out var step) && text.Contains(step, StringComparison.OrdinalIgnoreCase);
+        RememberSection(id, text, step);
         Log("site_read", new { sourceId = id, article.Source.Via, offset, characters = text.Length, figures = figures.Length, containsStep = match });
         return JsonSerializer.Serialize(new { sourceId = id, text, offset, nextOffset, figures, containsStep = match }, Json);
     }

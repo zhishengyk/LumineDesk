@@ -127,15 +127,26 @@ public sealed partial class SupervisorViewModel : ObservableObject
             Current.Provider = (SearchProvider)value;
             OnPropertyChanged(nameof(UseCustomSearch));
             OnPropertyChanged(nameof(UseCommunity));
+            OnPropertyChanged(nameof(UseUnified));
             Changed(nameof(Provider));
         }
     }
 
-    /// <summary>只对自定义搜索显示接口地址。</summary>
-    public bool UseCustomSearch => Current.Provider == SearchProvider.Custom;
+    /// <summary>自定义和联合模式可以使用 JSON 搜索接口。</summary>
+    public bool UseCustomSearch => Current.Provider is SearchProvider.Custom or SearchProvider.Unified;
 
-    /// <summary>仅在站内直查模式编辑公开来源。</summary>
-    public bool UseCommunity => Current.Provider == SearchProvider.Community;
+    /// <summary>联合模式可以单独选择网关中的检索模型。</summary>
+    public bool UseUnified => Current.Provider == SearchProvider.Unified;
+
+    /// <summary>可选的检索模型和视觉助手共用网关。</summary>
+    public string SearchModel
+    {
+        get => Current.SearchModel;
+        set { if (value != SearchModel) { Current.SearchModel = value; Changed(nameof(SearchModel), true); } }
+    }
+
+    /// <summary>站内或联合模式均可编辑公开来源。</summary>
+    public bool UseCommunity => Current.Provider is SearchProvider.Community or SearchProvider.Unified;
 
     /// <summary>用户选择的 BWIKI 项目短名。</summary>
     public string WikiProject

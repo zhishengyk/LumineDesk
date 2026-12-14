@@ -46,6 +46,9 @@ public static class ServiceRegistration
         services.AddSingleton<IModelServerFactory, ModelServerFactory>();
         services.AddSingleton<AdvisorHttp>();
         services.AddSingleton<IGuideImageEncoder, GuideImageEncoder>();
+        // 仅当归档启动器显式提供 SSH 配置时启用，默认安装不产生副本或网络请求。
+        if (SshFrameArchive.FromLauncher(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "FrameIndex")) is { } archive)
+            services.AddSingleton<IFrameArchive>(archive);
         services.AddSingleton(new AdvisorTrace(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Tools")));
         services.AddSingleton(new GuideLibrary(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Guides")));
         services.AddSingleton<IAdvisorModel, AdvisorModel>();

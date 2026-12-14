@@ -157,6 +157,8 @@ internal sealed class SessionHistory(long? imageBudget = null)
         lock (_gate)
         {
             if (index < _first) return null;
+            // 附加只供后台日志线程消费的运行标识，帧号与请求号在同一条执行记录中配对。
+            if (record["transport_timing"]?["request_id"] is not null) record["advisor_run_id"] = Run;
             int? matched = null;
             if (_started.Remove(index, out var batch) && status == "executed")
             {

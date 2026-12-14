@@ -12,7 +12,7 @@ internal sealed class CommunitySearch(AdvisorHttp http)
     /// <summary>按任务原文查词条，用词条关联的系列名补全社区检索词。各站失败相互独立。</summary>
     internal async Task<SiteResults> QueryAsync(SupervisorSettings options, SiteQuery request, CancellationToken token)
     {
-        if (!options.Enabled || !options.SearchEnabled || options.Provider != SearchProvider.Community)
+        if (!options.Enabled || !options.SearchEnabled || options.Provider is not (SearchProvider.Community or SearchProvider.Unified))
             throw new InvalidOperationException("Live guides disabled");
         token.ThrowIfCancellationRequested();
         var site = request.Site ?? "auto";
