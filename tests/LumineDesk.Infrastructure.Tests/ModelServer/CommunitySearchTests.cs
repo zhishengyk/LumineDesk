@@ -547,6 +547,67 @@ public sealed class CommunitySearchTests
         Assert.Equal(1, Assert.Single(tools.Finish(new()).Lookup!.Passages!).ImageReads![3]);
     }
 
+    /// <summary>同名标题分散在不同阶段时，提供编号目录。图注和图片编号来自富文本，按需读图且随步骤失效。</summary>
+    [Fact]
+    public async Task RepeatedHeadingsExposeAnIllustratedIndexWithoutFetchingImages()
+    {
+        var reads = new List<string>();
+        var inserts = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "30分钟\n0.前言\n" }, new { insert = new { image = "cover" } },
+            new { insert = "\r\n1.检查仪表\n查看左表\n" }, new { insert = new { image = "dial" } },
+            new { insert = "2.进入车间\n[图 99]\n3.检查仪表\n查看右表\n" }, new { insert = new { image = "control" } },
+            new { insert = "4.退出车间\n5.检查仪表\n打开柜门\n" }, new { insert = new { image = "panel" } },
+            new { insert = "6.更换零件\n拉动把手\n" }, new { insert = new { image = "handle" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "16", subject = "维修", structured_content = inserts } });
+        var a = ForumArticle.Parse(hit, "检查仪表", (image, caption) => new GuideFigure(caption, _ =>
+        {
+            reads.Add(image);
+            return Task.FromResult(new GuideImage("image/png", [1]));
+        }))!;
+        Assert.Equal([2, 3, 4, 5], a.SectionFigures!.Keys);
+        Assert.DoesNotContain("前言", a.Source.Snippet);
+        Assert.Contains("3.检查仪表", a.Source.Snippet);
+        Assert.Contains("[图 3]查看右表", a.Source.Snippet);
+        Assert.Contains("[图 5]拉动把手", a.Source.Snippet);
+        Assert.DoesNotContain("[图 99]", a.Source.Snippet);
+        Assert.Contains("[图 99]", (await a.Read(default)).Body);
+        var entry = new SitePassage("维修", a.Source.Snippet, true, a.SectionFigures);
+        using var http = new AdvisorHttp(new StubHandler());
+        var input = new AdvisorInput("demo", "goal", [1], Search: new GuideSearch(http), TrackedTask: "检查仪表",
+            LastStepSearch: new("维修", "检查仪表", 1, 1, false, Passages: [entry]));
+        var tools = new AdvisorTools(_settings, input);
+        Assert.Contains("6.更换零件", tools.FrameReview);
+        Assert.Empty(reads);
+        var read = Tool("site_read", new { sectionId = 1, imageId = 5 });
+        await tools.RespondAsync(read, [], default);
+        await tools.RespondAsync(Tool("site_read", new { sectionId = 1, imageId = 99 }), [], default);
+        await new AdvisorTools(_settings, input with { TrackedTask = "关机" }).RespondAsync(read, [], default);
+        Assert.Equal(["handle"], reads);
+    }
+
+    /// <summary>正文重复、标题只是前缀相同或含有计数时，都不误切换到整篇目录。</summary>
+    [Theory]
+    [InlineData("再次检查仪表")]
+    [InlineData("检查仪表（1/2）")]
+    [InlineData("检查仪表和控制盘")]
+    public void OnlyIdenticalHeadingsSelectTheIndex(string next)
+    {
+        var inserts = JsonSerializer.Serialize(new object[]
+        {
+            new { insert = "1.检查仪表\n检查仪表并记下读数\n" }, new { insert = new { image = "dial" } },
+            new { insert = $"2.{next}\n另一处\n" }, new { insert = new { image = "panel" } },
+        });
+        var hit = JsonSerializer.SerializeToElement(new { post = new
+            { post_id = "17", subject = "维修", structured_content = inserts } });
+        var a = ForumArticle.Parse(hit, "检查仪表", (_, caption) =>
+            new GuideFigure(caption, _ => throw new InvalidOperationException()))!;
+        Assert.DoesNotContain("另一处", a.Source.Snippet);
+        Assert.Equal(1, Assert.Single(a.SectionFigures!).Key);
+    }
+
     /// <summary>段落内的单级子列表不会截断多级标题。未闭合、编号中断或跨章节时只留预览图。</summary>
     [Theory]
     [InlineData("2.7、", "2、", "2.8、", true)]

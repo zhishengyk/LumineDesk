@@ -40,7 +40,12 @@ internal static class ForumArticle
         // 插图位置来自实际的富文本操作，正文中手写的「图号」不会授予读取权限。
         Dictionary<int, GuideFigure>? nearby = null;
         SiteContinuation? following = null;
-        if (snippet is not null && positions.Count > 0)
+        if (hasSection && related is null && PictureIndex(rendered, label, positions, figures) is { } index)
+        {
+            snippet = index.Text;
+            nearby = index.Figures;
+        }
+        else if (snippet is not null && positions.Count > 0)
         {
             var start = rendered.IndexOf(snippet, StringComparison.Ordinal);
             var end = start + snippet.Length;
@@ -118,6 +123,48 @@ internal static class ForumArticle
                 parts.AppendLine(Field(insert, "backup_text"));
             }
         }
+    }
+
+    /// <summary>编号标题重名时用目录消歧。只列出实际富文本图片，保留全文中的编号和图注，读取仍由助手选择。</summary>
+    private static (string Text, Dictionary<int, GuideFigure> Figures)? PictureIndex(
+        string text, string label, List<int> positions, List<GuideFigure> figures)
+    {
+        if (positions.Count == 0 || text.IndexOf(label, StringComparison.OrdinalIgnoreCase) ==
+            text.LastIndexOf(label, StringComparison.OrdinalIgnoreCase)) return null;
+        var matches = 0;
+        var next = 0;
+        var index = new StringBuilder("有同名小节，以下是从首次匹配开始的目录和图注。\n");
+        var images = new Dictionary<int, GuideFigure>();
+        string? previous = null;
+        for (var start = 0; start < text.Length;)
+        {
+            var end = text.IndexOf('\n', start);
+            if (end < 0) end = text.Length;
+            var line = text.AsSpan(start, end - start).Trim();
+            if (next < positions.Count && positions[next] == start)
+            {
+                var picture = figures[next++];
+                if (previous is not null)
+                {
+                    images.Add(next, picture);
+                    index.Append(line);
+                    if (picture.Caption != previous) index.Append(picture.Caption);
+                    index.AppendLine();
+                    previous = picture.Caption;
+                }
+            }
+            else if (!line.IsEmpty && Heading(line) is { Success: true } heading)
+            {
+                if (line[heading.Length..].Trim().Equals(label, StringComparison.OrdinalIgnoreCase)) matches++;
+                if (matches > 0)
+                {
+                    previous = line.ToString();
+                    index.AppendLine(previous);
+                }
+            }
+            start = end + 1;
+        }
+        return matches > 1 && images.Count > 0 ? (index.ToString().TrimEnd(), images) : null;
     }
 
     /// <summary>兼容数字及字符串形式的图文编号。</summary>
