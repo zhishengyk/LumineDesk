@@ -433,6 +433,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         Log("start", new { phase = input.Phase.ToString(), input.TrackedTask, input.Prerequisite, prefetch = input.Prefetch?.Select(TraceRead), provider = CanSearch ? settings.Provider.ToString() : null,
             historyFrames = input.History?.Index.Frames.Count,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
+            handoff = input.LastHandoff?.Status, handoffFrame = input.LastHandoff?.CheckedFrameId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
             executionBatches = execution?.CompletedBatches, executionSegments = execution?.Segments.Count,
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
@@ -665,7 +666,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             comparisonFrame = execution?.DeliveryFrame?.Id ?? view.History.Comparison?.Earlier.Id,
             comparisonSeconds = execution?.DeliveryFrame is { } start ? view.At - start.At : view.History.Comparison?.ElapsedSeconds });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, waitRemainingSeconds, reviewElapsedSeconds,
-            history = view.History.Index,
+            history = view.History.Index, input.LastHandoff,
             lastDelivery = execution is null ? null : DeliverySummary(execution, view.FrameId, view.At),
             keysSinceDelivery = execution is null ? KeysSinceDelivery(view.History) : null, taskStart = TaskStart(view.At),
             closestEarlierView = Continuous ? Location(view.ClosestEarlierView) : EarlierSummary(view.ClosestEarlierView),

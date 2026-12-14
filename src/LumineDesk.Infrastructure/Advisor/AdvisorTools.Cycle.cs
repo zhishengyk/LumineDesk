@@ -24,12 +24,15 @@ internal sealed partial class AdvisorTools
         {
             AdvisorPhase.Watch => "用 record_observation 记录，通常按默认间隔观察。结合 inputs 中的按键次数和前后地标，检查是否反复操作却没推进。确认停滞或偏离才报 blocked，写清已尝试什么、什么没变。",
             AdvisorPhase.Verify => "用 record_observation 核验 lastDelivery。沿交接图、execution 和后续画面核对同一对象。对 reportedStall 有明确进展才算 success。局部变化后仍在循环报 failed 和 blocked，结果未明用 unknown。",
-            _ => "独立核实本次 reportedStall。反复尝试无效时先查原因，别再建议同样的操作。已恢复、证据不足或没有新办法就只记录。确需帮助才用 send_to_lumine 提一个可验证的下一步，写明怎样看出卡点有进展。不要要求付费、账号变更或现实操作。",
+            _ => "独立核实 reportedStall 和失败原因。已恢复、证据不足或没有新办法就只记录。确需帮助才用 send_to_lumine 提一个可验证的下一步，写明进展标志。不要要求付费、账号变更或现实操作。",
         };
-        var search = input.Phase == AdvisorPhase.Diagnose && CanSearch ? "机制不明优先检索攻略并与现场核对。" : "";
+        var search = input.Phase == AdvisorPhase.Diagnose && CanSearch
+            ? "机制不明优先查攻略。核对当前状态与攻略起点、对象和顺序再建议。" : "";
+        var receipt = input.LastHandoff?.Status is "notSent" or "unconfirmed"
+            ? "最近提交的建议没有送达确认。后续动作不能归因于它。" : "";
         var pause = CanInspect
             ? "可用 current_frame(holdSeconds) 暂停输入取图，0 释放本次暂停。游戏时间继续流逝。" : "";
-        return common + "\n" + phase + search + pause;
+        return common + "\n" + phase + search + receipt + pause;
     }
 
     /// <summary>用于核对当前步骤和现场的简要客观索引。旧观察的正文仅经工具显式返回。</summary>
@@ -91,7 +94,7 @@ internal sealed partial class AdvisorTools
             phase = input.Phase.ToString(), input.Game, input.Goal, input.SessionReference, input.TrackedTask, input.PreviousTask,
             input.Prerequisite, input.TrackedTaskFrameId, input.FrameId, input.At,
             taskStart = TaskStart(input.At), history = input.History?.Index,
-            closestEarlierView = Location(input.ClosestEarlierView), input.StepDeliveries,
+            closestEarlierView = Location(input.ClosestEarlierView), input.StepDeliveries, input.LastHandoff,
             inputs = input.Phase == AdvisorPhase.Verify ? null : InputOverview.Collect(input),
             reportedStall = input.Phase == AdvisorPhase.Watch ? null : input.ReportedStall,
             failedAdvice = input.Phase == AdvisorPhase.Diagnose && input.LastFailedAttempt is { } failed
@@ -177,7 +180,7 @@ internal sealed partial class AdvisorTools
         object? data = part switch
         {
             "origin" => new { input.TaskStart, input.UnverifiedStep },
-            "attempts" => new { input.LastDelivery, input.LastFailedAttempt, input.PreviousObservation },
+            "attempts" => new { input.LastHandoff, input.LastDelivery, input.LastFailedAttempt, input.PreviousObservation },
             "notes" => new { input.StepMemory, input.SessionMemory },
             "guide" => new { input.LastStepSearch, sections = StepPassages?.Select((p, i) => new
                 { sectionId = i + 1, p.Title, p.Url, p.Text, imageIds = p.Figures?.Keys }), local = RecalledEntry()?.Id },

@@ -384,6 +384,9 @@ public sealed class SupervisorTests
             Assert.Null(fake.LastInput.LastDelivery);
             Assert.Equal("undelivered", fake.LastInput.PreviousObservation!.State);
             Assert.Equal("old", fake.LastInput.PreviousObservation.TurnId);
+            Assert.Equal(1, fake.LastInput.PreviousObservation.SourceFrameId);
+            Assert.Equal(new HandoffStatus("old", 1, 2, "notSent", fake.LastInput.PreviousObservation.Evidence),
+                fake.LastInput.LastHandoff);
             Assert.Contains(changed ? "已改变" : "不可用", fake.LastInput.PreviousObservation.Evidence);
         }
         finally
@@ -599,6 +602,7 @@ public sealed class SupervisorTests
             await WaitUntil(() => fake.Calls == 3 && worker.NeedsFrame);
             Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
             Assert.Equal(3, fake.LastInput.LastDelivery!.FrameId);
+            Assert.Equal(new HandoffStatus("A", 2, 3, "delivered", null), fake.LastInput.LastHandoff);
             Assert.Equal(1, fake.LastInput.ReportedStall?.FrameId);
             fake.Answer = observe with { Outcome = "failed" };
             Assert.Null(worker.Offer([5], [2], 5));
@@ -712,6 +716,7 @@ public sealed class SupervisorTests
         });
         Assert.Null(fake.LastInput!.LastDelivery);
         Assert.Equal("undelivered", fake.LastInput.PreviousObservation!.State);
+        Assert.Equal("unconfirmed", fake.LastInput.LastHandoff?.Status);
     }
 
     /// <summary>取图时明确申请临时等待。复查的场景可与初始场景不同，回复、出错或超时即恢复。</summary>

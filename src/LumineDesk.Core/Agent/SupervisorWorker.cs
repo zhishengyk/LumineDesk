@@ -17,7 +17,7 @@ internal sealed class SupervisorWorker
         double? ReviewHold, InputReviewRequest? Review)
     {
         /// <summary>观察者在后台等回执。返回实际交接的帧或未交接原因，不占用推理线程。</summary>
-        internal TaskCompletionSource<(Sample Frame, string? Error)> Receipt { get; } =
+        internal TaskCompletionSource<(Sample Frame, string? Error, bool Requested)> Receipt { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -93,6 +93,9 @@ internal sealed class SupervisorWorker
 
     /// <summary>为本次独立诊断和后续核验保留同一份受阻报告。回到巡查后不再提供。</summary>
     private StallReport? _reportedStall;
+
+    /// <summary>本步最近一条建议的交接结果独立于模型观察。只由消费回执的后台线程修改。</summary>
+    private HandoffStatus? _lastHandoff;
 
     /// <summary>观察线程持有最后一次成功加载或提交的跨局经验快照。</summary>
     private ExperienceContext? _experiences;
@@ -286,26 +289,26 @@ internal sealed class SupervisorWorker
         _inspection = null;
         if (signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
         {
-            ticket.Receipt.TrySetResult((sample, "画面签名不可用，建议未送达。"));
+            ticket.Receipt.TrySetResult((sample, "画面签名不可用，建议未送达。", false));
             return null;
         }
 
         if (_transitionFrame is { } transition)
         {
-            ticket.Receipt.TrySetResult((sample, $"交接前画面已改变（中途第 {transition} 帧），建议未送达。"));
+            ticket.Receipt.TrySetResult((sample, $"交接前画面已改变（中途第 {transition} 帧），建议未送达。", false));
             return null;
         }
 
         if (SceneChanged(ticket.Frame.Signature, ticket.Frame.Colors, sample) || _stop.IsCancellationRequested)
         {
-            ticket.Receipt.TrySetResult((sample, "交接前画面已改变，建议未送达。"));
+            ticket.Receipt.TrySetResult((sample, "交接前画面已改变，建议未送达。", false));
             return null;
         }
 
         if (ticket.WaitSeconds is { } seconds)
         {
             _wait = new(sample.Time, sample.Time + seconds);
-            ticket.Receipt.TrySetResult((sample, null));
+            ticket.Receipt.TrySetResult((sample, null, false));
             return null;
         }
         if (ticket.Review is { } request && ticket.Hint.Text.Length == 0)
@@ -313,7 +316,7 @@ internal sealed class SupervisorWorker
             // 单纯预约不写入游戏上下文，也不取消其他等待。
             var last = History.LastExecuted(request.Key);
             _watch = new(request, sample.Id, ticket.Frame.Id > 0 && last >= ticket.Frame.Id && last < sample.Id ? last : null);
-            ticket.Receipt.TrySetResult((sample, null));
+            ticket.Receipt.TrySetResult((sample, null, false));
             return null;
         }
         _wait = null;
@@ -330,7 +333,7 @@ internal sealed class SupervisorWorker
             !ReferenceEquals(Interlocked.CompareExchange(ref _inflight, null, ticket), ticket)) return;
         if (!accepted)
         {
-            ticket.Receipt.TrySetResult((ticket.Frame, "模型请求未确认，建议送达情况未知。"));
+            ticket.Receipt.TrySetResult((ticket.Frame, "模型请求未确认，建议送达情况未知。", true));
             return;
         }
         if (ticket.Review is { } request)
@@ -343,7 +346,7 @@ internal sealed class SupervisorWorker
             if (double.IsFinite(end)) _wait = new(start, end, ForReview: true);
         }
         Interlocked.Increment(ref _delivered);
-        ticket.Receipt.TrySetResult((ticket.Frame, null));
+        ticket.Receipt.TrySetResult((ticket.Frame, null, true));
     }
 
     /// <summary>取最近一次进入该步骤的依据，跳过后续重复确认。明确清空、完成或本局已有变更都阻止旧任务出现。</summary>
@@ -547,7 +550,7 @@ internal sealed class SupervisorWorker
             _stepMemory, stepDeliveries, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
             _sessionMemory, _inputReview, _experiences, _workingNotes, reviewPhase, PreviousTask(history, currentTask),
-            reviewPhase == AdvisorPhase.Watch ? null : _reportedStall);
+            reviewPhase == AdvisorPhase.Watch ? null : _reportedStall, _lastHandoff);
         var result = await AssessCurrentAsync(input, token);
         if (result is null) return 0;
         token.ThrowIfCancellationRequested();
@@ -570,6 +573,7 @@ internal sealed class SupervisorWorker
             _reportedStall = null;
         if (stepChanged)
         {
+            _lastHandoff = null;
             _stepMemory = null;
             _deliveredBeforeStep = Volatile.Read(ref _delivered);
         }
@@ -636,13 +640,16 @@ internal sealed class SupervisorWorker
                 return null;
             return Math.Max(0, interval - Math.Max(0, _context.Clock.Now - frame.Time));
         }
-        var (delivered, reason) = await ticket.Receipt.Task.WaitAsync(token).ConfigureAwait(false);
+        var (delivered, reason, requestedByClient) = await ticket.Receipt.Task.WaitAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        if (wait is null && ticket.Hint.Text.Length > 0)
+            _lastHandoff = new(ticket.Hint.TurnId, frame.Id, delivered.Id,
+                reason is null ? "delivered" : requestedByClient ? "unconfirmed" : "notSent", reason);
         if (reason is not null)
         {
             _reportedStall = null;
             history.Add(new(result.Objective, reason, result.Hint, "", "", "unknown", "undelivered",
-                delivered.At, delivered.Id, History.Run, TurnId: result.TurnId));
+                delivered.At, delivered.Id, History.Run, TurnId: result.TurnId, SourceFrameId: frame.Id, SourceAt: frame.At));
             Persist(history.Count, history[^1], token);
             _status = _status with { Hint = "", Evidence = reason };
             return 0;

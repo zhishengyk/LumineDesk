@@ -76,6 +76,28 @@ public sealed class AdvisorCycleTests
             new { message = "Intervene", evidence = "late", expected = "open" }), [], default));
     }
 
+    /// <summary>送达状态保留在最初和刷新的画面上。已丢弃方案不会变成核验对象。</summary>
+    [Theory]
+    [InlineData("notSent")]
+    [InlineData("unconfirmed")]
+    public async Task HandoffStatusSurvivesIndependentObservationAndRefresh(string status)
+    {
+        var history = new History();
+        var input = new AdvisorInput("Game", "goal", [4], history, FrameId: 19,
+            PreviousObservation: new("", "", "STALE-INSTRUCTION", "", "", "", "undelivered", 9, 12, "run"),
+            Refresh: _ => Task.FromResult(new AdvisorView([5], 20, 26, history)), Phase: AdvisorPhase.Watch,
+            LastHandoff: new("A", 8, 12, status, "No receipt"));
+        var tools = new AdvisorTools(new(), input);
+        var messages = tools.CycleMessages();
+        var initial = JsonSerializer.Serialize(messages, AdvisorTools.Json);
+        Assert.Contains(status, initial);
+        Assert.DoesNotContain("STALE-INSTRUCTION", initial);
+        Assert.DoesNotContain("completedBatches", initial);
+        await tools.RespondAsync(Call("current_frame", new { }), messages, default);
+        Assert.Contains(status, JsonSerializer.Serialize(messages[^1], AdvisorTools.Json));
+        Assert.Empty(tools.Finish(new() { ["state"] = "waiting" }, observe: true).Hint);
+    }
+
     /// <summary>观察需要现场依据。复查还须判定失败，未知结果继续核验。</summary>
     [Theory]
     [InlineData(AdvisorPhase.Watch, "blocked", "", "unknown", false)]

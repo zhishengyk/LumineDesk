@@ -39,7 +39,10 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null, string? SessionMemory = null,
     InputReviewResult? InputReview = null, ExperienceContext? Experiences = null,
     WorkingNote[]? WorkingNotes = null, AdvisorPhase Phase = AdvisorPhase.Standalone,
-    TaskMarker? PreviousTask = null, StallReport? ReportedStall = null);
+    TaskMarker? PreviousTask = null, StallReport? ReportedStall = null, HandoffStatus? LastHandoff = null);
+
+/// <summary>仅描述最近一条建议的传递情况。到达模型与实际执行分开核对。</summary>
+public sealed record HandoffStatus(string? TurnId, int SourceFrameId, int CheckedFrameId, string Status, string? Reason);
 
 /// <summary>这一次请助手调查的现象，不包含旧方案或攻略。</summary>
 public sealed record StallReport(int FrameId, double At, string Evidence);
