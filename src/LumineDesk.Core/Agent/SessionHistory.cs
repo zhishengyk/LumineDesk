@@ -315,38 +315,55 @@ internal sealed class SessionHistory(long? imageBudget = null)
             return rows.ToArray();
         }
 
-        /// <summary>只在助手请求时扫描已执行的输入。切片间和批次间真正保留的长按不重复算作新的交互。</summary>
-        private ExecutedBatch[] KeyPresses(string key, int direction)
+        /// <summary>按起始批次分页。跨批次保留的键延续到最后一次实际执行的切片，松开后再按另计。</summary>
+        private InteractionView[] KeyPresses(string key, int direction)
         {
             List<ExecutedBatch> actions;
             lock (owner._gate) actions = owner._actions.GetRange(0, index.Actions.Count);
-            // 滚轮是离散增量，相邻批次不会延续按下状态。
-            if (direction != 0)
-                return actions.Where(row => row.Slices.Any(slice => Math.Sign(slice.Wheel) == direction)).ToArray();
-            var presses = new List<ExecutedBatch>();
+            var presses = new List<InteractionView>();
             var retained = false;
-            var previous = 0;
             foreach (var batch in actions)
             {
-                var down = retained && previous + 1 == batch.Id;
+                if (direction != 0)
+                {
+                    var clicks = batch.Slices.Sum(slice => Math.Max(0, direction * (long)slice.Wheel));
+                    if (clicks > 0) presses.Add(new(batch.Id, key, batch.At, batch.End, null, null, clicks));
+                    continue;
+                }
+
+                var down = retained && presses.Count > 0 && presses[^1].LastActionId == batch.Id - 1 &&
+                    batch.At - presses[^1].FinishedAt is >= 0 and <= 1;
+                var continued = 0;
+                var started = 0;
                 var pressed = false;
                 foreach (var slice in batch.Slices)
                 {
                     var held = slice.Keys.Contains(key, StringComparer.OrdinalIgnoreCase);
                     if (held && !down) pressed = true;
+                    if (held && pressed) started++;
+                    else if (held) continued++;
                     down = held;
+                }
+                // 同批先续按、再松开重按时，两段各自只计入对应的切片。
+                if (continued > 0)
+                {
+                    var prior = presses[^1];
+                    presses[^1] = prior with { LastActionId = batch.Id, FinishedAt = batch.End,
+                        HeldSlices = prior.HeldSlices + continued };
                 }
                 if (pressed || (!down && batch.ExtensionMs > 0 &&
                     batch.ExtendedKeys?.Contains(key, StringComparer.OrdinalIgnoreCase) == true))
-                    presses.Add(batch);
+                    presses.Add(new(batch.Id, key, batch.At, batch.End, null, null,
+                        LastActionId: batch.Id, HeldSlices: started));
                 retained = batch.RetainedKeys?.Contains(key, StringComparer.OrdinalIgnoreCase) == true;
-                previous = batch.Id;
             }
+            if (retained && presses.Count > 0 && presses[^1].LastActionId == actions[^1].Id)
+                presses[^1] = presses[^1] with { FinishedAt = null };
             return presses.ToArray();
         }
 
         /// <summary>从本轮快照解出前后帧。原图已被淘汰、动作未结束或尚无连续后图时保留空值。</summary>
-        private HistoryPage Interactions(ExecutedBatch[] rows, string key, int direction, double delay, int? next, int[] missing)
+        private HistoryPage Interactions(InteractionView[] rows, double delay, int? next, int[] missing)
         {
             var pictures = new Dictionary<int, HistoryFrame>();
             var pairs = new List<InteractionView>();
@@ -362,11 +379,11 @@ internal sealed class SessionHistory(long? imageBudget = null)
             foreach (var row in rows)
             {
                 int? first = null, last = null;
-                if (positions.TryGetValue(row.Id, out var start))
+                if (positions.TryGetValue(row.ActionId, out var start))
                 {
-                    first = row.Id;
-                    pictures[row.Id] = frames[start];
-                    if (row.End is { } end && end >= row.At)
+                    first = row.ActionId;
+                    pictures[row.ActionId] = frames[start];
+                    if (row.FinishedAt is { } end && end >= row.StartedAt)
                     {
                         var lo = start + 1;
                         var hi = ends[start] + 1;
@@ -383,8 +400,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
                         }
                     }
                 }
-                long? clicks = direction == 0 ? null : row.Slices.Sum(slice => Math.Max(0, direction * (long)slice.Wheel));
-                pairs.Add(new(row.Id, key, row.At, row.End, first, last, clicks));
+                pairs.Add(row with { BeforeFrameId = first, AfterFrameId = last });
             }
             return new("interactions", next, missing, Frames: pictures.Values.ToArray(), Interactions: pairs.ToArray());
         }
@@ -412,8 +428,8 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 var direction = key.Equals(WheelUp, StringComparison.OrdinalIgnoreCase) ? 1 :
                     key.Equals(WheelDown, StringComparison.OrdinalIgnoreCase) ? -1 : 0;
                 var events = KeyPresses(key, direction);
-                return Page(events.Length, i => events[i], e => e.Id,
-                    (rows, next, missing) => Interactions(rows, key, direction, delay, next, missing));
+                return Page(events.Length, i => events[i], e => e.ActionId,
+                    (rows, next, missing) => Interactions(rows, delay, next, missing));
             }
             if (kind == "task_changes")
             {

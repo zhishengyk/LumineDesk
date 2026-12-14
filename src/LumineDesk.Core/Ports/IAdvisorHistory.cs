@@ -44,9 +44,9 @@ public sealed record ObservationRecord(int Id, ProgressNote Note);
 /// <summary>历史图片只作为多模态输入发送，严禁写入摘要或重复序列化进文本。</summary>
 public sealed record HistoryFrame(int Id, double At, byte[] Jpeg);
 
-/// <summary>模型输入的触发帧和后续对照帧。仅滚轮查询附带本批次所查方向的格数，缺图时编号为空。</summary>
+/// <summary>交互首末批次及前后帧。按键统计实际含键切片数，快照末尾仍按住时省略结束时间。滚轮单列格数。</summary>
 public sealed record InteractionView(int ActionId, string Key, double StartedAt, double? FinishedAt,
-    int? BeforeFrameId, int? AfterFrameId, long? WheelClicks = null);
+    int? BeforeFrameId, int? AfterFrameId, long? WheelClicks = null, int? LastActionId = null, int? HeldSlices = null);
 
 /// <summary>只填充请求的表。编号未命中时返回空页和缺失列表。</summary>
 public sealed record HistoryPage(string Kind, int? NextBefore, int[] Missing, ExecutedBatch[]? Actions = null,

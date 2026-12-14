@@ -16,8 +16,8 @@ internal sealed class HistoryTools(IAdvisorHistory history)
            "kind":{"type":"string","enum":["actions","decisions","observations","frames","task_changes","interactions"]},
            "find":{"type":"string","description":"For observations only. Look up a landmark, action or step in saved notes across runs for this goal. Literal substring, case insensitive."},
            "outcome":{"type":"string","description":"For observations only. Match the recorded result, e.g. success or failed. Combine with find to check earlier routes against the current view."},
-           "key":{"type":"string","description":"Required for interactions. Use a key, mouse button, WheelUp or WheelDown from lastExecutedKeyFrame. Returns images before and after each matching batch by action id. wheelClicks counts ticks in the requested direction. Missing images mean no frame evidence."},
-           "afterSeconds":{"type":"number","minimum":0,"description":"For interactions, compare with the first historical frame this many seconds after batch completion. Default 0. Does not wait or control the game."},
+           "key":{"type":"string","description":"For interactions use a key, mouse button, WheelUp or WheelDown. actionId to lastActionId spans a press across retained batches. heldSlices counts actual 33ms slices with the key down. Times are batch boundaries. Absent finishedAt means the end is unknown. wheelClicks counts ticks per batch."},
+           "afterSeconds":{"type":"number","minimum":0,"description":"For interactions, select the first available contiguous frame this many seconds after the last batch of the press. Default 0. Does not wait or control the game."},
            "count":{"type":"integer","minimum":1,"description":"Number requested. Use before for older pages."},
            "before":{"type":"integer","minimum":1,"description":"Exclusive id bound, omit for newest."},
            "ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"Exact ids instead of before. Count must cover all requested ids."}

@@ -339,10 +339,77 @@ public sealed class SessionHistoryTests
         var snapshot = history.Snapshot([], 6);
         Assert.Empty(snapshot.Read(new("interactions", 10, Key: "planned")).Interactions!);
         var pressed = snapshot.Read(new("interactions", 10, Key: "w"));
-        Assert.Equal([4, 3, 1], pressed.Interactions!.Select(e => e.ActionId));
+        Assert.Equal([5, 4, 3, 1], pressed.Interactions!.Select(e => e.ActionId));
         Assert.Null(pressed.Interactions![0].AfterFrameId);
-        Assert.Equal(4, pressed.Interactions[1].AfterFrameId);
-        Assert.Equal(2, pressed.Interactions[2].AfterFrameId);
+        Assert.Null(pressed.Interactions[0].FinishedAt);
+        Assert.Equal(1, pressed.Interactions[1].HeldSlices);
+        Assert.Equal(2, pressed.Interactions[2].HeldSlices);
+        Assert.Equal(4, pressed.Interactions[2].LastActionId);
+        Assert.Null(pressed.Interactions[2].AfterFrameId);
+        Assert.Equal(3, pressed.Interactions[3].AfterFrameId);
+    }
+
+    /// <summary>跨多个批次的长按按首批编号查询，后图和延迟均以末批结束为起点。已取快照不受后续松开影响。</summary>
+    [Fact]
+    public void HeldInteractionUsesLastBatchForTimingAndAfterFrame()
+    {
+        var history = new SessionHistory(100);
+        var down = new ActionSlice(0, 0, 0, ["f"]);
+        for (var i = 0; i < 3; i++)
+        {
+            history.Capture(i, i, [(byte)i]);
+            history.Started(i, i < 2 ? [down, down] : [down, ActionSlice.Empty]);
+            history.Commit(new JsonObject
+            {
+                ["observation_index"] = i, ["action_status"] = "executed",
+                ["action_started_at_unix"] = i + .1, ["action_finished_at_unix"] = i + .3,
+                ["action_retained_keys"] = i < 2 ? new JsonArray("f") : new JsonArray(),
+            });
+        }
+        history.Capture(3, 3, [3]);
+        history.Capture(4, 4, [4]);
+        var view = history.Snapshot([], 6);
+        var query = new HistoryRead("interactions", 1, Key: "F");
+        var row = Assert.Single(view.Read(query).Interactions!);
+        Assert.Equal(1, row.ActionId);
+        Assert.Equal(3, row.LastActionId);
+        Assert.Equal(5, row.HeldSlices);
+        Assert.Equal(.1, row.StartedAt);
+        Assert.Equal(2.3, row.FinishedAt);
+        Assert.Equal(1, row.BeforeFrameId);
+        Assert.Equal(4, row.AfterFrameId);
+        Assert.Equal(5, Assert.Single(view.Read(query with { Ids = [1], AfterSeconds = .8 }).Interactions!).AfterFrameId);
+        Assert.Equal([2], view.Read(query with { Ids = [2] }).Missing);
+    }
+
+    /// <summary>已交接的键在快照截止时可能还未松开。后续的释放不能回填早先快照。</summary>
+    [Fact]
+    public void RetainedKeyDoesNotInventAReleaseAtSnapshotEnd()
+    {
+        var history = new SessionHistory(100);
+        history.Capture(0, 1, [0]);
+        history.Started(0, [new ActionSlice(0, 0, 0, ["mouse1"])]);
+        history.Commit(new JsonObject
+        {
+            ["observation_index"] = 0, ["action_status"] = "executed",
+            ["action_started_at_unix"] = 1.1, ["action_finished_at_unix"] = 1.2,
+            ["action_retained_keys"] = new JsonArray("mouse1"),
+        });
+        history.Capture(1, 2, [1]);
+        var during = history.Snapshot([], 3);
+        history.Started(1, [ActionSlice.Empty]);
+        history.Commit(new JsonObject
+        {
+            ["observation_index"] = 1, ["action_status"] = "executed",
+            ["action_started_at_unix"] = 2.1, ["action_finished_at_unix"] = 2.2,
+        });
+        var query = new HistoryRead("interactions", 1, Key: "mouse1");
+        var ongoing = Assert.Single(during.Read(query).Interactions!);
+        Assert.Null(ongoing.FinishedAt);
+        Assert.Null(ongoing.AfterFrameId);
+        var released = Assert.Single(history.Snapshot([], 3).Read(query).Interactions!);
+        Assert.Equal(1.2, released.FinishedAt);
+        Assert.Equal(2, released.AfterFrameId);
     }
 
     /// <summary>被淘汰的操作图仍有动作编号，不得用当前滚动缓存的第一张图冒充。</summary>
