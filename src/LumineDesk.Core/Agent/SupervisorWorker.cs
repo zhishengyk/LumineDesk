@@ -24,8 +24,8 @@ internal sealed class SupervisorWorker
     /// <summary>显式要求的等待区间。只有复查等待随下一轮观察结束而提前释放。</summary>
     private sealed record WaitWindow(double Start, double End, bool ForReview = false);
 
-    /// <summary>只接受本次交接以后的实际批次。任务延续不占用动作或协调线程。</summary>
-    private sealed record InputWatch(InputReviewRequest Request, int FirstFrame)
+    /// <summary>只对交接后的实际批次启动等待。单纯观察还可按最近的取图帧核对助手答复期间的动作。</summary>
+    private sealed record InputWatch(InputReviewRequest Request, int FirstFrame, int? DuringReviewActionId = null)
     {
         /// <summary>命中一次就结束。记录单调时间，以免后台调度延迟延长暂停。</summary>
         internal TaskCompletionSource<(int Id, double At)> Hit { get; } =
@@ -276,7 +276,8 @@ internal sealed class SupervisorWorker
         if (ticket.Review is { } request && ticket.Hint.Text.Length == 0)
         {
             // 单纯预约不写入游戏上下文，也不取消其他等待。
-            _watch = new(request, sample.Id);
+            var last = History.LastExecuted(request.Key);
+            _watch = new(request, sample.Id, ticket.Frame.Id > 0 && last >= ticket.Frame.Id && last < sample.Id ? last : null);
             ticket.Receipt.TrySetResult((sample, null));
             return null;
         }
@@ -396,6 +397,12 @@ internal sealed class SupervisorWorker
         _inputReview = watch is null ? null : new(watch.Request.Key, null);
         try
         {
+            // 助手思考时游戏仍在运行。错过的输入只提前取新图，不追溯暂停，也不计作新建议的执行结果。
+            if (watch?.DuringReviewActionId is { } id)
+            {
+                _inputReview = new(watch.Request.Key, null, id);
+                return;
+            }
             var chunk = TimeSpan.FromMilliseconds(int.MaxValue);
             while (delay > TimeSpan.Zero)
             {

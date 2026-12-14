@@ -29,8 +29,8 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
 /// <summary>一次按输入提前复查的请求，暂停时长为零时只提前观察。</summary>
 public sealed record InputReviewRequest(string Key, double HoldSeconds);
 
-/// <summary>只在下一轮提供，此次未出现指定输入时动作编号为空。</summary>
-public sealed record InputReviewResult(string Key, int? ActionId);
+/// <summary>只在下一轮提供。ActionId 是预约生效后的命中，DuringReviewActionId 是答复之前已发生的输入。超时则均为空。</summary>
+public sealed record InputReviewResult(string Key, int? ActionId, int? DuringReviewActionId = null);
 
 /// <summary>其他运行中进入某一步时记录的任务原文和当时的依据，不代表本局已确认。</summary>
 public sealed record PriorStep(string StepText, string Reason, double At);

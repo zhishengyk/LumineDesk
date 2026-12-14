@@ -581,12 +581,15 @@ public sealed class AdvisorApiTests
         var note = new ProgressNote("old", "old guess", "old plan", "old advice", "old expected", "failed", "attempt", FrameId: 17);
         var lookup = new GuideLookup("Trip", "Open gate", 1, 1, false, Passages: [new("Trip", "Test the bell", true)]);
         var input = new AdvisorInput("game", "goal", [1], new History(), At: 21, Search: new GuideSearch(http),
-            TrackedTask: "Open gate", LastDelivery: note, LastStepSearch: lookup, TaskStart: new(3, 5, "old guess"));
+            TrackedTask: "Open gate", LastDelivery: note, LastStepSearch: lookup, TaskStart: new(3, 5, "old guess"),
+            PreviousObservation: note with { State = "progress", GoalChange = "One bell rang" });
         var assessment = await new AdvisorModel(http).AssessAsync(_options, input, default);
         var request = JsonNode.Parse(Assert.Single(handler.Requests).Body)!;
         var content = request["messages"]![1]!["content"]!.AsArray();
         var first = JsonNode.Parse(content[0]!["text"]!.GetValue<string>())!;
         Assert.Equal(17, first["lastDelivery"]!["frameId"]!.GetValue<int>());
+        Assert.Equal("One bell rang", first["previousObservation"]!["goalChange"]!.GetValue<string>());
+        Assert.Null(first["lastDelivery"]!["goalChange"]);
         Assert.Equal("failed", first["lastDelivery"]!["outcome"]!.GetValue<string>());
         Assert.Equal(16, first["taskStart"]!["elapsedSeconds"]!.GetValue<int>());
         Assert.DoesNotContain("old guess", content.ToJsonString());
@@ -626,13 +629,13 @@ public sealed class AdvisorApiTests
         Assert.Contains("\"goalChangeAtStart\":\"Two clues collected\"", messages.Last()!["content"]![0]!["text"]!.GetValue<string>());
     }
 
-    /// <summary>站内资料命中时，近似画面仅预送已成功的结果，旧的计划和预期均不重复。</summary>
+    /// <summary>站内资料命中时，近似画面保留已核对的成败证据，旧的计划和预期均不重复。</summary>
     [Theory]
     [InlineData("success", true)]
-    [InlineData("failed", false)]
+    [InlineData("failed", true)]
     [InlineData("pending", false)]
     [InlineData(null, false)]
-    public void MatchedSceneKeepsOnlySuccessfulOutcomeEvidence(string? outcome, bool show)
+    public void MatchedSceneKeepsOnlyVerifiedOutcomeEvidence(string? outcome, bool show)
     {
         _options.Provider = SearchProvider.Community;
         using var http = new AdvisorHttp(new StubHandler());

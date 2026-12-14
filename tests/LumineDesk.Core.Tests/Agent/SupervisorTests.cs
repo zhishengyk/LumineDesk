@@ -707,6 +707,57 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>复现取图后、答复前的动作。只有纯观察会提前回看，不能补停或让旧动作替代新指令。</summary>
+    [Theory]
+    [InlineData("observe", 1271)]
+    [InlineData("send", 0)]
+    [InlineData("older", 0)]
+    [InlineData("discarded", 0)]
+    [InlineData("other", 0)]
+    public async Task ReviewCatchesInputDuringAnalysisWithoutRetroactiveHold(string mode, int caught)
+    {
+        var fake = new Replay { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            Answer = Stuck with { Hint = mode == "send" ? "Try" : "", NextObservationSeconds = 90,
+                ReviewOnInput = new("space", 2) } };
+        fake.Options.AllowTimedWait = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        void Batch(int id, string key, string status)
+        {
+            worker.History.Started(id - 1, [new(0, 0, 0, [key])]);
+            worker.Commit(new() { ["observation_index"] = id - 1, ["action_status"] = status });
+        }
+        try
+        {
+            worker.History.Capture(1257, 1, [1]);
+            Batch(1258, "space", "executed");
+            worker.Offer([1], [0], 1259);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 1);
+            if (mode != "older")
+                foreach (var id in new[] { 1268, 1271 })
+                    Batch(id, mode == "other" ? "w" : "space", mode == "discarded" ? "discarded" : "executed");
+            fake.Gate.SetResult();
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            var hint = worker.Offer([2], [0], 1276);
+            if (mode == "send") worker.Acknowledge(Assert.IsType<AdvisorHint>(hint));
+            else Assert.Null(hint);
+            fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 90 };
+            if (caught == 0) Batch(1278, "space", "executed");
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [0], 1280);
+            await WaitUntil(() => Volatile.Read(ref fake.Calls) == 2);
+            var expected = caught > 0 ? new InputReviewResult("space", null, caught) : new InputReviewResult("space", 1278);
+            Assert.Equal(expected, fake.LastInput!.InputReview);
+            Assert.Equal(caught > 0 ? 0 : 2, fake.LastInput.WaitRemainingSeconds);
+            Assert.Equal(mode == "send" ? 1 : 0, worker.Status.Delivered);
+        }
+        finally
+        {
+            fake.Gate?.TrySetResult();
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>超时、画面变化、交接失败和关闭等待均不引起暂停。立即停止会取消尚未到期的预约。</summary>
     [Theory]
     [InlineData("timeout")]

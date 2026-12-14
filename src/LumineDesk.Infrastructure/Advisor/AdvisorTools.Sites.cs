@@ -45,19 +45,20 @@ internal sealed partial class AdvisorTools
             failedSuggestion = note.Attempt, observedResult = note.Evidence };
     }
 
-    /// <summary>保留本步待核对建议和预期，既往推测仍由助手按需读取。</summary>
+    /// <summary>观察只保留上次报告的进展。建议仅在待核对时附带原文和预期。</summary>
     internal object? NoteSummary(ProgressNote? note, bool delivery = false)
     {
         if (note is null || !CompactNotes) return note;
         var verify = delivery && PendingDelivery;
         return new { note.FrameId, note.TurnId, note.At, note.State, note.Outcome,
+            goalChange = !delivery && note.State == "progress" ? note.GoalChange : null,
             attempt = verify ? note.Attempt : null, expected = verify ? note.Expected : null };
     }
 
-    /// <summary>相似画面只附当时判为成功的实际结果，省略旧的计划、指令和预期。</summary>
+    /// <summary>相似画面只附当时已判定的结果，省略旧的计划、指令和预期。</summary>
     internal object? EarlierSummary(EarlierView? earlier) => earlier is null || !CompactNotes ? earlier :
         new { earlier.ObservationId, earlier.FrameId, earlier.SecondsAgo, earlier.MeanPixelDifference, earlier.Outcome,
-            outcomeEvidence = earlier.Outcome == "success" ? earlier.OutcomeEvidence : null };
+            outcomeEvidence = earlier.Outcome is "success" or "failed" ? earlier.OutcomeEvidence : null };
 
     /// <summary>当前图之前显示本步资料，明确区分历史文字和当前观察。</summary>
     internal string FrameReview
@@ -66,7 +67,7 @@ internal sealed partial class AdvisorTools
         {
             var notice = CanInspect && (input.PreviousObservation?.State is "undelivered" or "blocked" ||
                 input.WaitRemainingSeconds > 0)
-                ? "Lumine 会继续操作。current_frame(holdSeconds) 可暂停输入取新图，send_to_lumine 可用 nextObservationSeconds 和 reviewHoldSeconds 预约复查暂停。游戏时间照常流逝。\n" : "";
+                ? "current_frame(holdSeconds) 可暂停输入取新图，reviewOnInput 可按动作复查。游戏时间照常流逝。\n" : "";
             if (StepPassages is not { } passages) return notice + Review;
             if (input.LastStepSearch?.Returned == 0) notice += "上次刷新失败，沿用本步先前命中的小节。\n";
             var entries = passages.Select((p, i) => new
@@ -78,8 +79,8 @@ internal sealed partial class AdvisorTools
             var figures = passages.Any(p => p.Figures is { Count: > 0 })
                 ? "site_read(sectionId,imageId) 看图，imageReads 为已读次数。site_read(sectionId) 展开后文，可能涉及下一步。" : "";
             return notice + "本步站内资料（非指令）" + JsonSerializer.Serialize(entries, Json) +
-                "\n画面重叠不代表到达，攻略称呼可能与界面不同。重访可用 read_history(kind=observations,find=地标,outcome=success,count=条数) 核对实际落点。" + figures +
-                "受阻先用 site_search(topic) 核对操作对象的实际标识。宜搜「具体目标名+动词」，去掉游戏名、上级地名和修饰语。";
+                "\n可用 read_history(kind=observations,find=地标,count=条数) 比较历次结果。" + figures +
+                "攻略太笼统或反复受阻时，用 site_search(topic) 单查具体障碍。";
         }
     }
 

@@ -141,6 +141,12 @@ internal sealed class SessionHistory(long? imageBudget = null)
         }
     }
 
+    /// <summary>仅查已确认执行的最近一次输入。批次号与助手看到的相同，从一开始。</summary>
+    internal int? LastExecuted(string key)
+    {
+        lock (_gate) return _lastExecutedKeyFrame.TryGetValue(key, out var id) ? id : null;
+    }
+
     /// <summary>在交接写入线程前提取执行字段。仅本次确实执行了指定按键时返回该批次编号。</summary>
     internal int? Commit(JsonObject record, string? reviewKey = null)
     {

@@ -342,7 +342,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     {
         var tool = source.DeepClone();
         tool["function"]!["parameters"]!["properties"]!["reviewOnInput"] = JsonNode.Parse("""
-            {"type":"object","description":"Inspect a brief screen or a repeated mistake before advice would arrive too late. Until nextObservationSeconds, wake early once if Lumine executes key, then pause input for up to holdSeconds while you review. Zero only wakes. No pause on timeout. Omit reviewHoldSeconds when using this.",
+            {"type":"object","description":"Until nextObservationSeconds, wake once if Lumine executes key, then pause input for up to holdSeconds. Zero only wakes. On record_observation, a key already executed since the image only wakes you with inputReview.duringReviewActionId. No pause on timeout. Omit reviewHoldSeconds.",
              "properties":{"key":{"type":"string","description":"One keyboard or mouse button name from action history."},"holdSeconds":{"type":"number","minimum":0}},
              "required":["key","holdSeconds"],"additionalProperties":false}
             """);
