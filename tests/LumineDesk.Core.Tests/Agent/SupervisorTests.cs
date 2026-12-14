@@ -465,6 +465,47 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>未确认的目标跟随本局历史跨接管和任务变化保留。取消、遗漏和新会话均不会错误地结束或继承它。</summary>
+    [Fact]
+    public async Task PendingGoalSurvivesWorkerReplacementUntilConfirmed()
+    {
+        var goal = new PendingGoal("Enter", 1, "Sign", "Inside", 1, "Outside");
+        var history = new SessionHistory();
+        var fake = new Replay();
+        var observe = Stuck with { Hint = "", NextObservationSeconds = 0 };
+        for (var i = 1; i <= 3; i++)
+        {
+            fake.Answer = observe with
+            {
+                TaskUpdate = new(i == 1 ? "Gate" : "Hall", "Journal"),
+                GoalUpdate = i switch
+                {
+                    1 => goal,
+                    3 => goal with { Status = "completed", CheckedFrameId = 3, Actual = "Inside" },
+                    _ => null,
+                },
+            };
+            var worker = new SupervisorWorker(fake.Context(true), fake.Options, history);
+            try
+            {
+                await WaitUntil(() => worker.NeedsFrame);
+                Assert.Null(worker.Offer([1], [2], i));
+                await WaitUntil(() => Volatile.Read(ref fake.Saves) == i);
+                Assert.Equal(i == 1 ? null : goal, fake.LastInput!.PendingGoal);
+                Assert.Equal(i == 3 ? null : goal, history.PendingGoal);
+                Assert.Null(new SessionHistory().PendingGoal);
+                Assert.Throws<OperationCanceledException>(() => history.Track(null, new CancellationToken(true),
+                    goalUpdate: goal with { Status = "obsolete" }));
+                Assert.Equal(i == 3 ? null : goal, history.PendingGoal);
+            }
+            finally
+            {
+                worker.Stop();
+                await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
     /// <summary>经验只在有效观察结束后提交。新工作者可重新读取，此时步骤和本局笔记均为空。</summary>
     [Fact]
     public async Task ExperiencesAreCommittedOnlyAfterAnAcceptedObservation()
@@ -579,7 +620,8 @@ public sealed class SupervisorTests
     public async Task SeparateBlockedObservationDiagnosisAndAcknowledgedVerification()
     {
         var observe = Stuck with { Hint = "", NextObservationSeconds = 0, RequestDiagnosis = true };
-        var fake = new Replay { Answer = observe };
+        var goal = new PendingGoal("Enter", 1, "Sign", "Inside", 1, "Outside");
+        var fake = new Replay { Answer = observe with { GoalUpdate = goal } };
         var worker = new SupervisorWorker(fake.Context(true), fake.Options);
         try
         {
@@ -593,6 +635,7 @@ public sealed class SupervisorTests
             Assert.Equal(2, fake.LastInput.FrameId);
             Assert.Equal(1, fake.LastInput.ReportedStall?.FrameId);
             Assert.Equal(observe.Evidence, fake.LastInput.ReportedStall?.Evidence);
+            Assert.Equal(goal, fake.LastInput.PendingGoal);
             var hint = worker.Offer([3], [2], 3);
             Assert.NotNull(hint);
             worker.Acknowledge(hint);
@@ -603,6 +646,7 @@ public sealed class SupervisorTests
             Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
             Assert.Equal(3, fake.LastInput.LastDelivery!.FrameId);
             Assert.Equal(new HandoffStatus("A", 2, 3, "delivered", null), fake.LastInput.LastHandoff);
+            Assert.Equal(goal, fake.LastInput.PendingGoal);
             Assert.Equal(1, fake.LastInput.ReportedStall?.FrameId);
             fake.Answer = observe with { Outcome = "failed" };
             Assert.Null(worker.Offer([5], [2], 5));

@@ -39,7 +39,12 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null, string? SessionMemory = null,
     InputReviewResult? InputReview = null, ExperienceContext? Experiences = null,
     WorkingNote[]? WorkingNotes = null, AdvisorPhase Phase = AdvisorPhase.Standalone,
-    TaskMarker? PreviousTask = null, StallReport? ReportedStall = null, HandoffStatus? LastHandoff = null);
+    TaskMarker? PreviousTask = null, StallReport? ReportedStall = null, HandoffStatus? LastHandoff = null,
+    PendingGoal? PendingGoal = null);
+
+/// <summary>助手要继续核对的本局目标。原始画面依据与最近一次观察到的结果分开保存。</summary>
+public sealed record PendingGoal(string Objective, int SourceFrameId, string Evidence, string Expected,
+    int CheckedFrameId, string Actual, string Status = "pending");
 
 /// <summary>仅描述最近一条建议的传递情况。到达模型与实际执行分开核对。</summary>
 public sealed record HandoffStatus(string? TurnId, int SourceFrameId, int CheckedFrameId, string Status, string? Reason);
@@ -109,7 +114,7 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
     GuideLookup? Lookup = null, string? StepMemory = null, string? SessionMemory = null,
     InputReviewRequest? ReviewOnInput = null, ExperienceBook? ExperienceChanges = null,
-    WorkingNote[]? WorkingNotes = null, bool RequestDiagnosis = false);
+    WorkingNote[]? WorkingNotes = null, bool RequestDiagnosis = false, PendingGoal? GoalUpdate = null);
 
 /// <summary>持久化摘要。建议的 SourceFrameId 记录助手依据的最后一帧，FrameId 记录实际交接帧。两者都不保存图片。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,

@@ -76,6 +76,126 @@ public sealed class AdvisorCycleTests
             new { message = "Intervene", evidence = "late", expected = "open" }), [], default));
     }
 
+    /// <summary>一次明确的画面要求成为待验证目标，助手后续核对时原始依据不被移动或其他观察替换。</summary>
+    [Fact]
+    public async Task PendingGoalKeepsOriginalEvidenceUntilExplicitlyReplaced()
+    {
+        var watch = Tools(AdvisorPhase.Watch);
+        var set = await watch.RespondAsync(Call("record_observation", new
+        {
+            state = "waiting", evidence = "On-screen prompt",
+            pendingGoal = new { action = "set", objective = "Choose destination", expected = "Route active", actual = "Menu closed" },
+        }), [], default);
+        var goal = new PendingGoal("Choose destination", 96, "On-screen prompt", "Route active", 96, "Menu closed");
+        Assert.Equal(goal, set!.GoalUpdate);
+        Assert.False(set.RequestDiagnosis);
+        Assert.Empty(set.Hint);
+        var next = new AdvisorTools(new(), new("Game", "goal", [7], FrameId: 127,
+            TrackedTask: "Another step", Phase: AdvisorPhase.Watch, PendingGoal: goal));
+        Assert.Null(next.Finish(new() { ["state"] = "waiting" }, observe: true).GoalUpdate);
+        var changed = await next.RespondAsync(Call("record_observation", new
+        {
+            state = "blocked", evidence = "Only moved", pendingGoal = new { action = "update", actual = "Still no route" },
+        }), [], default);
+        Assert.Equal(goal with { Actual = "Still no route", CheckedFrameId = 127 }, changed!.GoalUpdate);
+        Assert.True(changed.RequestDiagnosis);
+        Assert.Empty(changed.Hint);
+        var replaced = await next.RespondAsync(Call("record_observation", new
+        {
+            state = "waiting", evidence = "New prompt",
+            pendingGoal = new { action = "replace", objective = "Find ferryman", expected = "Boat arrives", actual = "Empty dock" },
+        }), [], default);
+        Assert.Equal(new PendingGoal("Find ferryman", 127, "New prompt", "Boat arrives", 127, "Empty dock"),
+            replaced!.GoalUpdate);
+    }
+
+    /// <summary>核对目标贯穿巡查、诊断、验证和刷新。关闭目标不会让任何阶段自动请求诊断。</summary>
+    [Theory]
+    [InlineData(AdvisorPhase.Watch, "complete", "completed")]
+    [InlineData(AdvisorPhase.Diagnose, "dismiss", "obsolete")]
+    [InlineData(AdvisorPhase.Verify, "complete", "completed")]
+    public async Task PendingGoalCanBeResolvedInEachPhase(AdvisorPhase phase, string action, string status)
+    {
+        var history = new History([new(12, 12, 13, [new(0, 0, 0, ["z"])])]);
+        var prior = new PendingGoal("Visit dock", 11, "A sign", "At dock", 11, "Still walking");
+        var input = new AdvisorInput("Game", "goal", [1], history, FrameId: 17, At: 17, PendingGoal: prior,
+            Phase: phase, Refresh: _ => Task.FromResult(new AdvisorView([2], 18, 18, history)));
+        var tools = new AdvisorTools(new(), input);
+        var schemas = tools.Schemas().ToArray();
+        var report = schemas.Single(n => n["function"]!["name"]!.ToString() == "record_observation");
+        Assert.Contains("pendingGoal", report.ToJsonString());
+        var messages = tools.CycleMessages();
+        await tools.RespondAsync(Call("current_frame", new { }), messages, default);
+        foreach (var message in new[] { messages[1], messages[^1] })
+        {
+            var body = JsonSerializer.Serialize(message, AdvisorTools.Json);
+            Assert.Contains("Still walking", body);
+            Assert.Contains("sincePending", body);
+        }
+        var done = await tools.RespondAsync(Call("record_observation", new
+        {
+            state = "waiting", outcome = "unknown", evidence = "Updated", pendingGoal = new { action, actual = "Arrived" },
+        }), messages, default);
+        Assert.Equal(prior with { Actual = "Arrived", CheckedFrameId = 18, Status = status }, done!.GoalUpdate);
+        Assert.False(done.RequestDiagnosis);
+        Assert.Empty(done.Hint);
+    }
+
+    /// <summary>只有通过有效报告工具才能维护目标，独立模式、未展示的帧和不完整报告均不写入。</summary>
+    [Fact]
+    public async Task GoalEditsPreserveToolBoundaries()
+    {
+        var args = new JsonObject
+        {
+            ["evidence"] = "Dock", ["pendingGoal"] = new JsonObject
+            {
+                ["action"] = "set", ["objective"] = "Leave", ["actual"] = "On shore", ["expected"] = "Sailing",
+            },
+        };
+        var watch = Tools(AdvisorPhase.Watch);
+        Assert.Null(watch.Finish(args).GoalUpdate);
+        var single = Tools(AdvisorPhase.Standalone);
+        Assert.Null(single.Finish(args, observe: true).GoalUpdate);
+        Assert.DoesNotContain("pendingGoal", JsonSerializer.Serialize(single.Schemas()));
+        args["pendingGoal"]!["sourceFrameId"] = 999;
+        Assert.Throws<ArgumentException>(() => watch.Finish(args, observe: true));
+        args["pendingGoal"]!["sourceFrameId"] = 11;
+        Assert.Equal(11, watch.Finish(args, observe: true).GoalUpdate?.SourceFrameId);
+        args["pendingGoal"]!["expected"] = "";
+        Assert.Throws<ArgumentException>(() => watch.Finish(args, observe: true));
+        var diagnose = Tools(AdvisorPhase.Diagnose);
+        var sent = await diagnose.RespondAsync(Call("send_to_lumine", new
+        {
+            message = "Go to dock", evidence = "Bridge raised", expected = "Reach dock",
+            pendingGoal = new { action = "set", objective = "Board ship", actual = "On bridge", expected = "On ship" },
+        }), [], default);
+        Assert.Equal("Go to dock", sent!.Hint);
+        Assert.Equal("Reach dock", sent.Expected);
+        Assert.Equal("On ship", sent.GoalUpdate!.Expected);
+    }
+
+    /// <summary>步骤换掉后仍统计从提示出现以来的已完成输入，排除提示前的长按和晚到批次。</summary>
+    [Fact]
+    public void PendingInputsSpanStepsWithoutChangingTheCurrentStepCounts()
+    {
+        var history = new History([
+            new(8, 8, 10, [new(0, 0, 0, ["late"])]),
+            new(7, 7, null, [new(0, 0, 0, ["unconfirmed"])]),
+            new(6, 6, 6.5, [new(0, 0, 0, ["b"])]),
+            new(5, 5, 5.5, [new(0, 0, 0, ["a"])]),
+            new(4, 4, 4.5, [new(0, 0, 0, ["c"])], RetainedKeys: ["c"]),
+            new(3, 3, 3.5, [new(0, 0, 0, ["c"])], RetainedKeys: ["c"]),
+        ]);
+        var input = new AdvisorInput("Game", "goal", [1], history, FrameId: 9, At: 9, TaskStart: new(6, 6, ""),
+            PendingGoal: new("Open", 4, "Prompt", "Dialog", 5, "Moving"));
+        var row = JsonSerializer.SerializeToNode(InputOverview.Collect(input), AdvisorTools.Json)!;
+        Assert.Equal(1, row["batches"]!.GetValue<int>());
+        Assert.Null(row["keyDowns"]!["a"]);
+        var pending = row["sincePending"]!;
+        Assert.Equal(3, pending["batches"]!.GetValue<int>());
+        Assert.Equal(["a","b"], pending["keyDowns"]!.AsObject().Select(p => p.Key).Order().ToArray());
+    }
+
     /// <summary>送达状态保留在最初和刷新的画面上。已丢弃方案不会变成核验对象。</summary>
     [Theory]
     [InlineData("notSent")]

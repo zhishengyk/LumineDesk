@@ -550,14 +550,14 @@ internal sealed class SupervisorWorker
             _stepMemory, stepDeliveries, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
             _sessionMemory, _inputReview, _experiences, _workingNotes, reviewPhase, PreviousTask(history, currentTask),
-            reviewPhase == AdvisorPhase.Watch ? null : _reportedStall, _lastHandoff);
+            reviewPhase == AdvisorPhase.Watch ? null : _reportedStall, _lastHandoff, History.PendingGoal);
         var result = await AssessCurrentAsync(input, token);
         if (result is null) return 0;
         token.ThrowIfCancellationRequested();
         _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
         var trackedTask = History.Track(result.TaskUpdate, token, snapshot.Index.Decisions.Count,
             result.TaskUpdate is null ? null : new HistoryFrame(frame.Id, frame.At, frame.Jpeg), result.Evidence,
-            result.State == "progress" ? result.GoalChange : null);
+            result.State == "progress" ? result.GoalChange : null, result.GoalUpdate);
         _prefetch = result.NextRead;
         if (result.WorkingNotes is { } notes) _workingNotes = notes;
         if (result.TaskUpdate is not null || result.State == "complete" || trackedTask.Length > 0) _unverifiedStep = null;

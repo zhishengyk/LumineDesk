@@ -378,7 +378,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         }
         if (settings.Enabled && settings.AllowTimedWait && input.CanAppend)
         {
-            yield return WithInputReview(Observe);
+            yield return WithPendingGoal(WithInputReview(Observe));
             yield return TimedWait;
             var send = WithInputReview(Send);
             send["function"]!["parameters"]!["properties"]!["reviewHoldSeconds"] = JsonNode.Parse("""
@@ -388,7 +388,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         }
         else
         {
-            yield return Observe;
+            yield return WithPendingGoal(Observe);
             if (!Continuous || input.CanAppend) yield return AdviceSchema(Send);
         }
     }
@@ -430,7 +430,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 content.Add(PublicImage(saved.Image));
             }
         }
-        Log("start", new { phase = input.Phase.ToString(), input.TrackedTask, input.Prerequisite, prefetch = input.Prefetch?.Select(TraceRead), provider = CanSearch ? settings.Provider.ToString() : null,
+        Log("start", new { phase = input.Phase.ToString(), input.TrackedTask, input.Prerequisite,
+            pendingGoalFrame = input.PendingGoal?.SourceFrameId, prefetch = input.Prefetch?.Select(TraceRead), provider = CanSearch ? settings.Provider.ToString() : null,
             historyFrames = input.History?.Index.Frames.Count,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             handoff = input.LastHandoff?.Status, handoffFrame = input.LastHandoff?.CheckedFrameId,
@@ -514,16 +515,17 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             !string.IsNullOrWhiteSpace(change.Reason) ? new TaskUpdate(step, change.Reason, change.Prerequisite) : null;
         var adopted = value.SourceIds?.Where(id => id > 0 && id <= _sources.Count).Distinct().ToArray();
         var citations = adopted?.Select(id => Check(id, value.SourceEvidence)).ToArray();
+        var goalUpdate = send || observe ? ReadGoalUpdate(data, value.Evidence) : null;
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
             taskUpdate = update, sourceIds = adopted, citations, value.Expected, nextObservationSeconds = after,
             phase = input.Phase.ToString(), requestDiagnosis = diagnose,
-            goalChange, reviewHoldSeconds, reviewOnInput });
+            goalChange, goalUpdate, reviewHoldSeconds, reviewOnInput });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, after,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
             Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory, SessionMemory: value.SessionMemory,
-            ReviewOnInput: reviewOnInput, RequestDiagnosis: diagnose);
+            ReviewOnInput: reviewOnInput, RequestDiagnosis: diagnose, GoalUpdate: goalUpdate);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -666,7 +668,9 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             comparisonFrame = execution?.DeliveryFrame?.Id ?? view.History.Comparison?.Earlier.Id,
             comparisonSeconds = execution?.DeliveryFrame is { } start ? view.At - start.At : view.History.Comparison?.ElapsedSeconds });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, waitRemainingSeconds, reviewElapsedSeconds,
-            history = view.History.Index, input.LastHandoff,
+            history = view.History.Index, input.LastHandoff, input.PendingGoal,
+            inputs = input.PendingGoal is null ? null : InputOverview.Collect(input with
+                { History = view.History, FrameId = view.FrameId, At = view.At }),
             lastDelivery = execution is null ? null : DeliverySummary(execution, view.FrameId, view.At),
             keysSinceDelivery = execution is null ? KeysSinceDelivery(view.History) : null, taskStart = TaskStart(view.At),
             closestEarlierView = Continuous ? Location(view.ClosestEarlierView) : EarlierSummary(view.ClosestEarlierView),

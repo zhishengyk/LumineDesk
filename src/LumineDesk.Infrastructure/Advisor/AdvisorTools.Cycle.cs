@@ -32,7 +32,10 @@ internal sealed partial class AdvisorTools
             ? "最近提交的建议没有送达确认。后续动作不能归因于它。" : "";
         var pause = CanInspect
             ? "可用 current_frame(holdSeconds) 暂停输入取图，0 释放本次暂停。游戏时间继续流逝。" : "";
-        return common + "\n" + phase + search + receipt + pause;
+        var followUp = input.PendingGoal is null
+            ? "画面明确提示尚未执行的下一步时，用 pendingGoal 记下目标和可见的完成标志。"
+            : "先对照 pendingGoal、inputs.sincePending 和画面核实结果。无关移动不算进展；确有偏离或反复未落实时报 blocked。";
+        return common + "\n" + followUp + phase + search + receipt + pause;
     }
 
     /// <summary>用于核对当前步骤和现场的简要客观索引。旧观察的正文仅经工具显式返回。</summary>
@@ -95,7 +98,8 @@ internal sealed partial class AdvisorTools
             input.Prerequisite, input.TrackedTaskFrameId, input.FrameId, input.At,
             taskStart = TaskStart(input.At), history = input.History?.Index,
             closestEarlierView = Location(input.ClosestEarlierView), input.StepDeliveries, input.LastHandoff,
-            inputs = input.Phase == AdvisorPhase.Verify ? null : InputOverview.Collect(input),
+            input.PendingGoal,
+            inputs = input.Phase == AdvisorPhase.Verify && input.PendingGoal is null ? null : InputOverview.Collect(input),
             reportedStall = input.Phase == AdvisorPhase.Watch ? null : input.ReportedStall,
             failedAdvice = input.Phase == AdvisorPhase.Diagnose && input.LastFailedAttempt is { } failed
                 ? new { failed.FrameId, failed.Attempt, failed.Expected } : null,
@@ -140,7 +144,55 @@ internal sealed partial class AdvisorTools
             fields.Remove("outcome");
             parameters["required"] = new JsonArray("state", "evidence");
         }
+        return WithPendingGoal(schema);
+    }
+
+    /// <summary>仅持续运行的观察和建议工具可以维护待验证目标，不修改共享的静态工具声明。</summary>
+    private JsonNode WithPendingGoal(JsonNode source)
+    {
+        if (!Continuous) return source;
+        var schema = source.DeepClone();
+        var edit = JsonNode.Parse("""
+            {"type":"object","description":"One result to verify across observations. Omit to keep. Set or replace with objective and expected. Update actual, complete on visible evidence, or dismiss if no longer relevant. Only the assistant sees this.",
+             "properties":{
+               "action":{"type":"string"},
+               "objective":{"type":"string","description":"Specific next objective from the screen."},
+               "expected":{"type":"string","description":"Observable result that would confirm it."},
+               "actual":{"type":"string","description":"What has actually happened so far."},
+               "sourceFrameId":{"type":"integer","description":"Optional origin for set or replace. Defaults to the latest frame shown."}
+             },"required":["action","actual"],"additionalProperties":false}
+            """)!;
+        var allowed = edit["properties"]!["action"]!;
+        allowed["enum"] = input.PendingGoal is null
+            ? new JsonArray("set") : new JsonArray("update", "complete", "dismiss", "replace");
+        if (input.PendingGoal is null)
+            edit["required"] = new JsonArray("action", "objective", "expected", "actual");
+        schema["function"]!["parameters"]!["properties"]!["pendingGoal"] = edit;
         return schema;
+    }
+
+    /// <summary>仅应用模型显式提交的变更。保留首次依据及帧号，核对后只更新结果和检查帧。</summary>
+    private PendingGoal? ReadGoalUpdate(JsonObject data, string? evidence)
+    {
+        if (!Continuous || data["pendingGoal"] is not { } value) return null;
+        if (value is not JsonObject edit || edit["actual"]?.GetValue<string>().Trim() is not { Length: > 0 } actual)
+            throw new ArgumentException("Missing pending goal result.");
+        var action = edit["action"]?.GetValue<string>();
+        if (input.PendingGoal is { } prior && action is "update" or "complete" or "dismiss")
+        {
+            var status = action switch { "complete" => "completed", "dismiss" => "obsolete", _ => "pending" };
+            return prior with { Status = status, Actual = actual, CheckedFrameId = _frame };
+        }
+        if (action != (input.PendingGoal is null ? "set" : "replace") ||
+            edit["objective"]?.GetValue<string>().Trim() is not { Length: > 0 } objective ||
+            edit["expected"]?.GetValue<string>().Trim() is not { Length: > 0 } expected ||
+            string.IsNullOrWhiteSpace(evidence))
+            throw new ArgumentException("Missing pending goal or evidence.");
+        var origin = edit["sourceFrameId"]?.GetValue<int>() ?? _frame;
+        if (origin <= 0 || origin > _frame || (origin != _frame && origin != input.FrameId &&
+            _history?.Snapshot.Read(new("frames", 1, Ids: [origin])).Frames?.Any(f => f.Id == origin) != true))
+            throw new ArgumentException("Unknown source frame.");
+        return new(objective, origin, evidence.Trim(), expected, _frame, actual);
     }
 
     /// <summary>独立诊断的配图随笔记保留，后续按名称调阅。</summary>
@@ -162,7 +214,7 @@ internal sealed partial class AdvisorTools
         fn["parameters"]!["properties"]!["evidence"]!["description"] =
             "What new observation supports this intervention now? If uncertain or repeating an ineffective approach, record_observation instead.";
         fn["parameters"]!["properties"]!["expected"]!["description"] = "Observable change to verify after the next action.";
-        return schema;
+        return WithPendingGoal(schema);
     }
 
     /// <summary>由模型选择是否查阅旧结论。诊断的初始上下文不带这些内容。</summary>

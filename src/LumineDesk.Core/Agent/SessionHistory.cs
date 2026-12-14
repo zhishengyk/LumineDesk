@@ -32,6 +32,10 @@ internal sealed class SessionHistory(long? imageBudget = null)
 
     /// <summary>仅本局使用，跨暂停保留。旧工作者取消后不能再覆盖新观察的任务。</summary>
     private string _trackedTask = "";
+    /// <summary>待核实的画面目标随本局历史跨接管保留，关闭助手或更换模型时释放。</summary>
+    private PendingGoal? _pendingGoal;
+    /// <summary>新观察只取得不可变快照，不会沿用上一轮的建议或控制权。</summary>
+    internal PendingGoal? PendingGoal { get { lock (_gate) return _pendingGoal; } }
     /// <summary>引入当前任务原文的观察帧，复用已有 JPEG，禁止同名复述覆盖它。</summary>
     private HistoryFrame? _taskFrame;
     /// <summary>任务首次写入时保存的少量文字，用于回看起点，不保留像素。</summary>
@@ -60,12 +64,15 @@ internal sealed class SessionHistory(long? imageBudget = null)
 
     /// <summary>读取当前任务，或应用带依据的显式变更。普通建议和临时目标均不影响它。</summary>
     internal string Track(TaskUpdate? update, CancellationToken token, int? reviewed = null, HistoryFrame? source = null,
-        string? evidence = null, string? goalChange = null)
+        string? evidence = null, string? goalChange = null, PendingGoal? goalUpdate = null)
     {
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
             if (reviewed.HasValue) Volatile.Write(ref _reviewed, reviewed.Value);
+            // 与任务变更在同一次已接受的观察中提交。省略时保留，终态只能由助手明确报告。
+            if (goalUpdate is { Status: "pending" }) _pendingGoal = goalUpdate;
+            else if (goalUpdate is { Status: "completed" or "obsolete" }) _pendingGoal = null;
             if (update is { Task: not null } && !string.IsNullOrWhiteSpace(update.Reason))
             {
                 var task = update.Task.Trim();
