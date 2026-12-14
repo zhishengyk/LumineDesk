@@ -561,6 +561,8 @@ public sealed class SupervisorTests
             await WaitUntil(() => Volatile.Read(ref fake.Saves) >= 4);
             var input = fake.LastInput!;
             Assert.Equal(1145, input.LastDelivery!.FrameId);
+            Assert.Equal(1137, input.LastDelivery.SourceFrameId);
+            Assert.Equal(0, input.LastDelivery.SourceAt);
             Assert.Equal(1, input.StepDeliveries);
             Assert.Equal(2, input.LastDelivery.At);
             Assert.Equal(1137, input.TrackedTaskFrameId);

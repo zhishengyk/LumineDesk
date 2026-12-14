@@ -591,7 +591,8 @@ internal sealed class SupervisorWorker
         if (wait is null && ticket.Hint.Text.Length > 0)
         {
             history.Add(new(result.Objective, "", "", ticket.Hint.Text, result.Expected, "pending", "attempt",
-                delivered.At, delivered.Id, History.Run, TurnId: ticket.Hint.TurnId));
+                delivered.At, delivered.Id, History.Run, TurnId: ticket.Hint.TurnId,
+                SourceFrameId: frame.Id, SourceAt: frame.At));
             Persist(history.Count, history[^1], token);
             if (_wait is { } scheduled) return Math.Max(0, scheduled.Start - _context.Clock.Now);
         }

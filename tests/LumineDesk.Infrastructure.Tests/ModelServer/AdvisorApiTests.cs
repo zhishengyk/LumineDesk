@@ -94,6 +94,9 @@ public sealed class AdvisorApiTests
     /// <summary>检查请求范围的历史替身，空历史也可验证工具协议。</summary>
     private sealed class History(string run = "run") : IAdvisorHistory
     {
+        /// <summary>按实际读取顺序提供回放批次，最新的排在前面。</summary>
+        internal ExecutedBatch[]? Executed { get; init; }
+
         /// <inheritdoc />
         public MotionComparison? Comparison { get; init; }
 
@@ -108,6 +111,7 @@ public sealed class AdvisorApiTests
             Calls.Add(request);
             return request.Kind switch
             {
+                "actions" when Executed is not null => new("actions", null, [], Actions: Executed),
                 "frames" => new("frames", null, [], Frames: [new(21, 8, [9, 8, 7])]),
                 "interactions" when request.Key == "missing" => new("interactions", null, [22], Frames: [],
                     Interactions: [new(22, "missing", 8.1, 8.3, null, null)]),
@@ -509,6 +513,103 @@ public sealed class AdvisorApiTests
             Assert.Equal(45, keys["onDelivery"]!["lastExecutedFrameId"]!.GetValue<int>());
             Assert.Equal(73, keys["later"]!["lastExecutedFrameId"]!.GetValue<int>());
         }
+    }
+
+    /// <summary>同一回执先看到三次短按，刷新后才有真正的长距离移动。送达前、未结束和当前帧的动作均不可冒充结果。</summary>
+    [Fact]
+    public async Task ExecutionFeedbackPairsTheDeliveredImageWithEachReview()
+    {
+        const string path = "/v1/chat/completions";
+        var handler = new StubHandler();
+        handler.Json(path, """{"choices":[{"message":{"tool_calls":[{"id":"id1","type":"function","function":{"name":"current_frame","arguments":"{}"}}]}}]}""",
+            configure: _ => handler.Json(path, """{"choices":[{"message":{"content":"{}"}}]}"""));
+        using var http = new AdvisorHttp(handler);
+        var history = new History
+        {
+            Comparison = new(new(25, 9.5, [1]), 0.5, 1, 777, 0, ["w"]),
+            Executed =
+            [
+                new(30, 11, 11.2, [new(999, 0, 0, ["s"])]),
+                new(28, 10.3, null, [new(888, 0, 0, ["q"])]),
+                new(25, 9.9, 10.1, [new(-140, 0, 0, ["LMB"])]),
+                new(23, 9, 9.2, [new(9, 0, 0, ["LMB"])]),
+                new(22, 8.6, 8.8, [new(0, 0, 0, ["LMB"]), new(-320, 2, 0, [])]),
+                new(21, 8.1, 8.3, [new(-7, 0, 0, ["LMB"])], RetainedKeys: []),
+                new(20, 7.8, 8.0, [new(-350, 0, 0, ["LMB"])]),
+            ],
+        };
+        var note = new ProgressNote("", "", "", "move left", "panel shifts", "pending", "attempt",
+            At: 8, FrameId: 21, Run: "run", TurnId: "turn", SourceFrameId: 14, SourceAt: 6);
+        var input = new AdvisorInput("game", "goal", [2], history, FrameId: 26, At: 10,
+            Refresh: _ => Task.FromResult(new AdvisorView([3], 30, 12, history)), LastDelivery: note, StepDeliveries: 1);
+        var report = await new AdvisorModel(http).AssessAsync(_options, input, default);
+        Assert.Equal("unknown", report.Outcome);
+        var messages = JsonNode.Parse(handler.Requests.Last().Body)!["messages"]!.AsArray();
+        foreach (var (message, frame, image, batches) in new[] { (messages[1], 26, "Ag==", 3), (messages.Last(), 30, "Aw==", 4) })
+        {
+            var parts = message!["content"]!.AsArray();
+            var text = parts[frame == 26 ? 0 : parts.Count - 2]!["text"]!.GetValue<string>();
+            var context = JsonNode.Parse(text[text.IndexOf('{')..(text.LastIndexOf('}') + 1)])!;
+            var delivery = context["lastDelivery"]!;
+            Assert.Equal("turn", delivery["turnId"]!.GetValue<string>());
+            Assert.Equal("move left", delivery["attempt"]!.GetValue<string>());
+            Assert.Equal("panel shifts", delivery["expected"]!.GetValue<string>());
+            Assert.Equal(14, delivery["frames"]!["source"]!["id"]!.GetValue<int>());
+            Assert.Equal(21, delivery["frames"]!["delivery"]!["id"]!.GetValue<int>());
+            Assert.Equal(frame, delivery["frames"]!["review"]!["id"]!.GetValue<int>());
+            var executed = delivery["execution"]!;
+            Assert.Equal(batches, executed["completedBatches"]!.GetValue<int>());
+            var segments = executed["segments"]!.AsArray();
+            Assert.Equal(frame == 26 ? new[] { -7, 0, -320, 9 } : [-7, 0, -320, 9, -140],
+                segments.Select(s => s!["dx"]!.GetValue<int>()).ToArray());
+            Assert.Empty(segments[2]!["keys"]!.AsArray());
+            Assert.Equal("LMB", segments[0]!["keys"]![0]!.GetValue<string>());
+            Assert.DoesNotContain("jpeg", text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(2, parts.Count(p => p!["type"]!.GetValue<string>() == "image_url"));
+            Assert.EndsWith("CQgH", parts[^3]!["image_url"]!["url"]!.GetValue<string>());
+            Assert.EndsWith(image, parts[^1]!["image_url"]!["url"]!.GetValue<string>());
+        }
+    }
+
+    /// <summary>只合并相邻且确实保留的组合。松开、断档、滚轮和额外延长均按实记录。</summary>
+    [Fact]
+    public void ExecutionFeedbackKeepsSeparatePressesAndRetainedMotion()
+    {
+        var history = new History { Executed =
+        [
+            new(9, 6, 7, [new(1, 2, 0, ["w"])], RetainedKeys: ["w"]),
+            new(7, 4, 5, [new(3, 4, 0, ["w"])], RetainedKeys: ["w"]),
+            new(6, 3, 4, [new(-45, 2, -1, ["w"]), new(0, 0, 0, []), new(0, 0, 0, ["w"])],
+                ExtendedKeys: ["w"], ExtensionMs: 17.5, RetainedKeys: []),
+            new(5, 2, 3, [new(-60, -2, 3, ["w"])], RetainedKeys: ["w"]),
+        ] };
+        var result = ExecutionFeedback.Collect(history, 5, 10, 7);
+        Assert.Equal(4, result.CompletedBatches);
+        Assert.Equal(4, result.Segments.Count);
+        var move = result.Segments[0];
+        Assert.Equal((5, 6, 2), (move.From, move.To, move.Slices));
+        Assert.Equal((-105L, 0L, 3L, 1L), (move.Dx, move.Dy, move.WheelUp, move.WheelDown));
+        Assert.Equal(17.5, result.Segments[1].ExtraHoldMs);
+        Assert.Equal("w", Assert.Single(result.RetainedAfterLastBatch!));
+        Assert.Null(result.DeliveryFrame);
+    }
+
+    /// <summary>已送达但没有完成批次与已执行空批次不同。已结算、换步、跨局都不追加反馈。</summary>
+    [Fact]
+    public void FeedbackDoesNotInventExecutionOrReviveAnEarlierDelivery()
+    {
+        var note = new ProgressNote("", "", "", "move", "", "pending", "attempt", FrameId: 45, Run: "run");
+        var history = new History { Executed = [new(45, 8, 9, [new(0, 0, 0, [])])] };
+        var input = new AdvisorInput("game", "goal", [1], history, LastDelivery: note, StepDeliveries: 1);
+        var tools = new AdvisorTools(_options, input);
+        Assert.Equal(0, tools.ExecutionSinceDelivery(history, 47, 8.8)!.CompletedBatches);
+        var idle = tools.ExecutionSinceDelivery(history, 48, 10)!;
+        Assert.Equal(1, idle.CompletedBatches);
+        Assert.Empty(idle.Segments);
+        Assert.Null(tools.ExecutionSinceDelivery(new History("other"), 48, 10));
+        foreach (var stale in new[] { input with { LastDelivery = null }, input with { StepDeliveries = 0 },
+            input with { TaskStart = new(46, 9, "") }, input with { LastDelivery = note with { Outcome = "success" } } })
+            Assert.Null(new AdvisorTools(_options, stale).ExecutionSinceDelivery(history, 48, 10));
     }
 
     /// <summary>精简观察仍需验证刚送达的建议。上局、上步和已结算的建议不能再认领本次结果。</summary>

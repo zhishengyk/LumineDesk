@@ -39,8 +39,14 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(reference)))[..12];
 
     /// <summary>在实时图之前放参照图，单列采集间隔和已完成的模型输入。图像只进入图像字段。</summary>
-    internal static void AppendComparison(List<object> content, IAdvisorHistory? history)
+    internal static void AppendComparison(List<object> content, IAdvisorHistory? history, ExecutionFeedback? execution)
     {
+        if (execution?.DeliveryFrame is { } delivery)
+        {
+            content.Add(new { type = "text", text = $"建议交接时 Lumine 收到的画面，第 {delivery.Id} 帧。随后是复查画面。" });
+            content.Add(HistoryTools.Image(delivery.Jpeg));
+            return;
+        }
         if (history?.Comparison is not { } pair) return;
         var details = JsonSerializer.Serialize(new
         {
@@ -58,6 +64,32 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             delivery.Run != history.Index.Run) return null;
         return history.Index.LastExecutedKeyFrame?.Where(pair => pair.Value >= delivery.FrameId)
             .ToDictionary(pair => pair.Key, pair => new { lastExecutedFrameId = pair.Value });
+    }
+
+    /// <summary>只核对本局本步尚待助手判断的建议。实发批次和取图时刻共同约束反馈范围。</summary>
+    internal ExecutionFeedback? ExecutionSinceDelivery(IAdvisorHistory? history, int current, double at)
+    {
+        if (input.LastDelivery is not { Outcome: "pending", FrameId: int first } delivery ||
+            history is null || delivery.Run != history.Index.Run || !DeliveredThisStep(delivery) ||
+            first < 1 || current <= first) return null;
+        return ExecutionFeedback.Collect(history, first, current, at);
+    }
+
+    /// <summary>用同一个交接编号关联建议、三次采集和实发动作。刷新只更新复查帧与执行记录。</summary>
+    internal object? DeliverySummary(ExecutionFeedback? execution, int current, double at)
+    {
+        if (execution is null || input.LastDelivery is not { } sent) return NoteSummary(input.LastDelivery, delivery: true);
+        return new
+        {
+            sent.TurnId, sent.Attempt, sent.Expected, sent.Outcome, sent.State, sent.FrameId, sent.At,
+            frames = new
+            {
+                source = new { id = sent.SourceFrameId, at = sent.SourceAt },
+                delivery = new { id = sent.FrameId, sent.At, imageAvailable = execution.DeliveryFrame is not null },
+                review = new { id = current, at },
+            },
+            execution,
+        };
     }
 
     /// <summary>只列上次观察以来本步已经执行的键。最后执行帧可能是长按的末帧，是否回查按下前后的画面由助手选择。</summary>
@@ -356,7 +388,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     };
 
     /// <summary>可选的公开配图先于实时画面放置，旧来源编号不跨轮。</summary>
-    public void Prefetch(List<object> content)
+    public void Prefetch(List<object> content, ExecutionFeedback? execution = null)
     {
         var entry = RecalledEntry();
         if (entry is not null)
@@ -374,9 +406,11 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             historyFrames = input.History?.Index.Frames.Count,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
             deliveryFrame = input.LastDelivery?.FrameId, input.TrackedTaskFrameId, lastFailed = input.LastFailedAttempt?.TurnId,
+            executionBatches = execution?.CompletedBatches, executionSegments = execution?.Segments.Count,
             hasSessionReference = !string.IsNullOrEmpty(input.SessionReference), taskStartFrame = input.TaskStart?.FrameId,
             earlierFrame = input.ClosestEarlierView?.FrameId, referenceRevision = Fingerprint(input.SessionReference),
-            comparisonFrame = input.History?.Comparison?.Earlier.Id, comparisonSeconds = input.History?.Comparison?.ElapsedSeconds,
+            comparisonFrame = execution?.DeliveryFrame?.Id ?? input.History?.Comparison?.Earlier.Id,
+            comparisonSeconds = execution?.DeliveryFrame is { } start ? input.At - start.At : input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
             hasStepMemory = input.StepMemory is not null, hasSessionMemory = input.SessionMemory is not null,
@@ -584,20 +618,24 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         // 自动刷新没有单独的工具回包。把实时计时放在新图旁，避免沿用轮首的剩余时间。
         double? waitRemainingSeconds = CanInspect ? view.WaitRemainingSeconds : null;
         double? reviewElapsedSeconds = CanInspect ? view.ReviewElapsedSeconds : null;
+        var execution = ExecutionSinceDelivery(view.History, view.FrameId, view.At);
         Log("current_frame", new { view.At, holdSeconds, view.HoldRemainingSeconds, waitRemainingSeconds, reviewElapsedSeconds,
+            executionBatches = execution?.CompletedBatches, executionSegments = execution?.Segments.Count,
             decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId,
-            comparisonFrame = view.History.Comparison?.Earlier.Id, comparisonSeconds = view.History.Comparison?.ElapsedSeconds });
+            comparisonFrame = execution?.DeliveryFrame?.Id ?? view.History.Comparison?.Earlier.Id,
+            comparisonSeconds = execution?.DeliveryFrame is { } start ? view.At - start.At : view.History.Comparison?.ElapsedSeconds });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, waitRemainingSeconds, reviewElapsedSeconds,
             history = view.History.Index,
-            keysSinceDelivery = KeysSinceDelivery(view.History), taskStart = TaskStart(view.At),
+            lastDelivery = execution is null ? null : DeliverySummary(execution, view.FrameId, view.At),
+            keysSinceDelivery = execution is null ? KeysSinceDelivery(view.History) : null, taskStart = TaskStart(view.At),
             closestEarlierView = EarlierSummary(view.ClosestEarlierView),
             newDecisions = (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
-        AppendComparison(images, view.History);
+        AppendComparison(images, view.History, execution);
         var timing = CanInspect && (input.WaitRemainingSeconds > 0 || view.HoldRemainingSeconds is not null)
             ? "waitRemainingSeconds 是此刻剩余的输入暂停时间，查资料也计时。需要时可用 current_frame(holdSeconds) 重新取图。\n" : "";
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + timing + Review });
         images.Add(HistoryTools.Image(view.Jpeg));
-        AppendRecentKeys(images, view.History, view.FrameId);
+        if (execution is null) AppendRecentKeys(images, view.History, view.FrameId);
         return JsonSerializer.Serialize(new { view.FrameId, view.At, view.HoldRemainingSeconds, waitRemainingSeconds,
             reviewElapsedSeconds, history = view.History.Index }, Json);
     }

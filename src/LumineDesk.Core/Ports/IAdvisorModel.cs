@@ -75,10 +75,11 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     GuideLookup? Lookup = null, string? StepMemory = null, string? SessionMemory = null,
     InputReviewRequest? ReviewOnInput = null);
 
-/// <summary>持久化摘要，不记录密钥、图片或完整模型回复。</summary>
+/// <summary>持久化摘要。建议的 SourceFrameId 记录助手依据的最后一帧，FrameId 记录实际交接帧。两者都不保存图片。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
     string Expected, string Outcome, string State, double At = 0, int? FrameId = null, string? Run = null,
-    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, string? GoalChange = null);
+    TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, string? GoalChange = null,
+    int? SourceFrameId = null, double? SourceAt = null);
 
 /// <summary>仅保留实际匹配的原文。匹配不代表来源与任务相关，缺少引文时匹配状态为空。</summary>
 public sealed record GuideCitation(string Title, string Url, string? Quote, bool? QuoteFound);
