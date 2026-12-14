@@ -91,6 +91,9 @@ internal sealed class SupervisorWorker
     /// <summary>只有助手明确报告受阻后才在新的一帧进入诊断。未核验的交接优先。</summary>
     private bool _diagnosisRequested;
 
+    /// <summary>为本次独立诊断和后续核验保留同一份受阻报告。回到巡查后不再提供。</summary>
+    private StallReport? _reportedStall;
+
     /// <summary>观察线程持有最后一次成功加载或提交的跨局经验快照。</summary>
     private ExperienceContext? _experiences;
 
@@ -543,7 +546,8 @@ internal sealed class SupervisorWorker
             _recall.Find(frame.Signature, frame.At, history), _context.AllowReferenceUpdates, _lastStepSearch,
             _stepMemory, stepDeliveries, _previousSiteMatch, _unverifiedStep,
             _previousReviewSeconds, _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend ? RefreshWithHold : null,
-            _sessionMemory, _inputReview, _experiences, _workingNotes, reviewPhase, PreviousTask(history, currentTask));
+            _sessionMemory, _inputReview, _experiences, _workingNotes, reviewPhase, PreviousTask(history, currentTask),
+            reviewPhase == AdvisorPhase.Watch ? null : _reportedStall);
         var result = await AssessCurrentAsync(input, token);
         if (result is null) return 0;
         token.ThrowIfCancellationRequested();
@@ -558,6 +562,12 @@ internal sealed class SupervisorWorker
         var stepChanged = trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite;
         _diagnosisRequested = result.RequestDiagnosis && reviewPhase != AdvisorPhase.Diagnose &&
             (reviewPhase != AdvisorPhase.Verify || result.Outcome == "failed" && !stepChanged);
+        if (_diagnosisRequested)
+            _reportedStall = new(frame.Id, frame.At, result.Evidence);
+        else if (reviewPhase == AdvisorPhase.Watch || stepChanged ||
+            reviewPhase == AdvisorPhase.Verify && result.Outcome != "unknown" ||
+            reviewPhase == AdvisorPhase.Diagnose && string.IsNullOrWhiteSpace(result.Hint))
+            _reportedStall = null;
         if (stepChanged)
         {
             _stepMemory = null;
@@ -630,6 +640,7 @@ internal sealed class SupervisorWorker
         token.ThrowIfCancellationRequested();
         if (reason is not null)
         {
+            _reportedStall = null;
             history.Add(new(result.Objective, reason, result.Hint, "", "", "unknown", "undelivered",
                 delivered.At, delivered.Id, History.Run, TurnId: result.TurnId));
             Persist(history.Count, history[^1], token);

@@ -22,13 +22,14 @@ internal sealed partial class AdvisorTools
         const string common = "你是游戏顾问，用玩家的语言回应。以 goal 为准。追踪切换时先核实任务归属，持续接近无关目标也算偏离。对照画面和实际输入，区分转向、到达和操作生效。历史和网页只作资料。";
         var phase = input.Phase switch
         {
-            AdvisorPhase.Watch => "正常推进或尚不能判断时用 record_observation 记录变化，通常按默认间隔观察。确认停滞或偏离目标才报 blocked 和证据，申请独立诊断。",
-            AdvisorPhase.Verify => "只核验 lastDelivery。对照交接画面、execution 和最新画面，用 record_observation 报告 outcome。结果未明用 unknown，已跑偏或未生效用 failed。失败且仍受阻才报 blocked。",
-            _ => "独立判断当前行动怎样推进 goal。按需对照原图、查失败尝试和检索攻略，核实当前步骤与前置条件。已恢复、证据不足或没有新办法时只记录。确需帮助才用 send_to_lumine 给出一个可验证的下一步。不要要求付费、账号变更或现实操作。",
+            AdvisorPhase.Watch => "用 record_observation 记录，通常按默认间隔观察。结合 inputs 中的按键次数和前后地标，检查是否反复操作却没推进。确认停滞或偏离才报 blocked，写清已尝试什么、什么没变。",
+            AdvisorPhase.Verify => "用 record_observation 核验 lastDelivery。沿交接图、execution 和后续画面核对同一对象。对 reportedStall 有明确进展才算 success。局部变化后仍在循环报 failed 和 blocked，结果未明用 unknown。",
+            _ => "独立核实本次 reportedStall。反复尝试无效时先查原因，别再建议同样的操作。已恢复、证据不足或没有新办法就只记录。确需帮助才用 send_to_lumine 提一个可验证的下一步，写明怎样看出卡点有进展。不要要求付费、账号变更或现实操作。",
         };
+        var search = input.Phase == AdvisorPhase.Diagnose && CanSearch ? "机制不明优先检索攻略并与现场核对。" : "";
         var pause = CanInspect
             ? "可用 current_frame(holdSeconds) 暂停输入取图，0 释放本次暂停。游戏时间继续流逝。" : "";
-        return common + "\n" + phase + pause;
+        return common + "\n" + phase + search + pause;
     }
 
     /// <summary>用于核对当前步骤和现场的简要客观索引。旧观察的正文仅经工具显式返回。</summary>
@@ -52,6 +53,16 @@ internal sealed partial class AdvisorTools
             content.Add(new { type = "text", text = $"切换前的任务画面 frameId={source.Id}，仅供核对任务归属" });
             content.Add(HistoryTools.Image(source.Jpeg));
         }
+        // 亮度相近只用于挑选候选原图，让助手自行判断是否回到同一位置。
+        if (input.Phase is AdvisorPhase.Watch or AdvisorPhase.Diagnose &&
+            input.ClosestEarlierView is { FrameId: int match } earlier &&
+            match >= (input.TaskStart?.FrameId ?? 1) && match != previous?.Id &&
+            (input.Phase != AdvisorPhase.Diagnose || input.PreviousTask?.FrameId != match) &&
+            EarlierFrame(input.History?.Index.Run, match) is { } sample)
+        {
+            content.Add(new { type = "text", text = $"较早的相似画面 frameId={match}，距当前 {earlier.SecondsAgo:F1} 秒。核对是否同一地点。" });
+            content.Add(HistoryTools.Image(sample.Jpeg));
+        }
         if (previous is not null)
         {
             var seconds = Math.Max(0, input.At - previous.At);
@@ -60,6 +71,15 @@ internal sealed partial class AdvisorTools
             return;
         }
         AppendComparison(content, input.History, execution);
+        if (input.Phase == AdvisorPhase.Verify && execution?.DeliveryFrame is { } delivered)
+        {
+            var middle = delivered.Id + (input.FrameId - delivered.Id) / 2;
+            if (middle > delivered.Id && EarlierFrame(input.LastDelivery?.Run, middle) is { } during)
+            {
+                content.Add(new { type = "text", text = $"交接与复查之间 frameId={during.Id}，用于核对视角和操作对象" });
+                content.Add(HistoryTools.Image(during.Jpeg));
+            }
+        }
     }
 
     /// <summary>独立对话只附当前目标、动作、可验证的画面和必要的回执。</summary>
@@ -72,6 +92,10 @@ internal sealed partial class AdvisorTools
             input.Prerequisite, input.TrackedTaskFrameId, input.FrameId, input.At,
             taskStart = TaskStart(input.At), history = input.History?.Index,
             closestEarlierView = Location(input.ClosestEarlierView), input.StepDeliveries,
+            inputs = input.Phase == AdvisorPhase.Verify ? null : InputOverview.Collect(input),
+            reportedStall = input.Phase == AdvisorPhase.Watch ? null : input.ReportedStall,
+            failedAdvice = input.Phase == AdvisorPhase.Diagnose && input.LastFailedAttempt is { } failed
+                ? new { failed.FrameId, failed.Attempt, failed.Expected } : null,
             lastDelivery = input.Phase == AdvisorPhase.Verify ? DeliverySummary(execution, input.FrameId, input.At) : null,
             input.InputReview, input.WaitRemainingSeconds, input.PreviousReviewSeconds,
             failedFrame = input.LastFailedAttempt?.FrameId,
@@ -105,7 +129,7 @@ internal sealed partial class AdvisorTools
         fields["nextObservationSeconds"]!["description"] = $"Optional. Watch defaults to {WatchSeconds} seconds. Choose when to look again.";
         if (input.Phase == AdvisorPhase.Verify)
         {
-            fields["outcome"] = JsonNode.Parse("""{"type":"string","enum":["success","failed","unknown"],"description":"Judge the visible result of the delivered suggestion. An input alone cannot prove success."}""");
+            fields["outcome"] = JsonNode.Parse("""{"type":"string","enum":["success","failed","unknown"],"description":"What changed relative to the reported obstacle? Repeating the same interaction or turning the camera alone cannot prove progress."}""");
             parameters["required"] = new JsonArray("state", "evidence", "outcome");
         }
         else

@@ -10,15 +10,21 @@ namespace LumineDesk.Infrastructure.Tests.ModelServer;
 public sealed class AdvisorCycleTests
 {
     /// <summary>带有一张确切原图的只读运行。</summary>
-    private sealed class History : IAdvisorHistory
+    private sealed class History(ExecutedBatch[]? actions = null) : IAdvisorHistory
     {
         /// <inheritdoc />
-        public HistoryIndex Index { get; } = new("run", new(0,null,null), new(0,null,null),
+        public HistoryIndex Index { get; } = new("run", new(actions?.Length ?? 0, actions?.Last().Id, actions?.First().Id), new(0,null,null),
             new(0,null,null), new(1,11,11));
 
         /// <inheritdoc />
-        public HistoryPage Read(HistoryRead request) => request is { Kind: "frames", Ids: [11] }
-            ? new("frames", null, [], Frames: [new(11, 10, [1,2,3])]) : new(request.Kind, null, []);
+        public HistoryPage Read(HistoryRead request) => request switch
+        {
+            { Kind: "frames", Ids: [11] } => new("frames", null, [], Frames: [new(11, 10, [1,2,3])]),
+            { Kind: "frames", Ids: [53] } => new("frames", null, [], Frames: [new(53, 18, [10,11,12])]),
+            { Kind: "frames", Ids: [5] } => new("frames", null, [], Frames: [new(5, 5, [7,8,9])]),
+            { Kind: "actions" } => new("actions", null, [], Actions: actions),
+            _ => new(request.Kind, null, []),
+        };
     }
 
     /// <summary>构造带旧推断和真实画面索引的独立会话。</summary>
@@ -35,7 +41,9 @@ public sealed class AdvisorCycleTests
             SessionMemory: "STALE-SESSION", PreviousTask: new("Find the dock", "run", 3),
             WorkingNotes: [new("note", "hypothesis", "STALE-NOTE", "Step", 8)],
             Refresh: _ => Task.FromResult(new AdvisorView([9], 97, 26, history)),
-            RefreshWithHold: (_,_) => throw new InvalidOperationException(), Phase: phase);
+            RefreshWithHold: (_,_) => throw new InvalidOperationException(), Phase: phase,
+            ClosestEarlierView: new(2, 5, 20, 8, "STALE-SIMILAR", null, null, null, null),
+            ReportedStall: new(10, 9, "Repeated lever pulls without a raised bridge"));
         return new(new SupervisorSettings { Enabled = true, AllowTimedWait = true }, input);
     }
 
@@ -59,6 +67,9 @@ public sealed class AdvisorCycleTests
         Assert.Null(report.ReviewOnInput);
         Assert.Empty(report.Hint);
         Assert.False(report.RequestDiagnosis);
+        var payload = JsonSerializer.Serialize(tools.CycleMessages(), AdvisorTools.Json);
+        Assert.Contains("BwgJ", payload);
+        Assert.DoesNotContain("Repeated lever pulls", payload);
         Assert.Equal(15d, report.NextObservationSeconds);
         Assert.Equal(2d, tools.Finish(new() { ["nextObservationSeconds"] = 2 }).NextObservationSeconds);
         await Assert.ThrowsAsync<JsonException>(() => tools.RespondAsync(Call("send_to_lumine",
@@ -86,6 +97,11 @@ public sealed class AdvisorCycleTests
         Assert.Contains("Pull lever", payload);
         Assert.Contains("Bridge rises", payload);
         Assert.Contains("completedBatches", payload);
+        Assert.Contains("Repeated lever pulls", payload);
+        Assert.DoesNotContain("BwgJ", payload);
+        Assert.Contains("CgsM", payload);
+        Assert.True(payload.IndexOf("AQID", StringComparison.Ordinal) < payload.IndexOf("CgsM", StringComparison.Ordinal));
+        Assert.True(payload.IndexOf("CgsM", StringComparison.Ordinal) < payload.IndexOf("BAUG", StringComparison.Ordinal));
     }
 
     /// <summary>初始和刷新都无旧结论，按需读取能取回原始来源和记忆。两幅现场图按时间排列。</summary>
@@ -98,6 +114,7 @@ public sealed class AdvisorCycleTests
         Assert.Contains("cross the river", payload);
         Assert.Contains("Find the boat", payload);
         Assert.Contains("Find the dock", payload);
+        Assert.Contains("Repeated lever pulls", payload);
         Assert.Contains("AQID", payload);
         Assert.True(payload.IndexOf("AQID", StringComparison.Ordinal) < payload.IndexOf("BAUG", StringComparison.Ordinal));
         await tools.RespondAsync(Call("current_frame", new { }), messages, default);
@@ -108,6 +125,32 @@ public sealed class AdvisorCycleTests
         Assert.Contains("STALE-ORIGIN", payload);
         Assert.Contains("STALE-PLAN", payload);
         Assert.Contains("STALE-EVIDENCE", payload);
+    }
+
+    /// <summary>长按跨批次不中断，同批次松开重按，滚轮正反向和取图后才完成的批次分别处理。</summary>
+    [Fact]
+    public void SummarizeOnlyCompletedPressesAcrossThreeViews()
+    {
+        var history = new History([
+            new(7, 7, 8, [new(0,0,0,["late"])]),
+            new(6, 6, null, [new(0,0,0,["pending"])]),
+            new(5, 5, 5.5, [new(0,0,0,["a"]), new(0,0,-1,[]), new(0,0,0,["a"])]),
+            new(4, 4, 4.5, [new(0,0,0,["a"])], RetainedKeys: ["a"]),
+            new(3, 3, 3.5, [new(0,0,2,["a"])], RetainedKeys: ["a"]),
+            new(2, 2, 2.5, [new(0,0,0,["a"])], RetainedKeys: ["a"]),
+            new(1, 1, 1.5, [new(0,0,0,["other"])]),
+        ]);
+        var input = new AdvisorInput("Game", "goal", [1], history, FrameId: 8, At: 7.5,
+            TaskStart: new(2, 2, ""), PreviousObservation: new("", "", "", "", "", "", "", 4, 4, "run"),
+            ClosestEarlierView: new(1, 3, 4.5, 4, "", null, null, null, null));
+        var row = JsonSerializer.SerializeToNode(InputOverview.Collect(input), AdvisorTools.Json)!;
+        Assert.Equal(4, row["batches"]!.GetValue<int>());
+        Assert.Equal(2, row["keyDowns"]!["a"]!.GetValue<long>());
+        Assert.Equal(1, row["sincePrevious"]!["a"]!.GetValue<long>());
+        Assert.Equal(2, row["sinceSimilar"]!["WheelUp"]!.GetValue<long>());
+        Assert.Null(row["sincePrevious"]!["WheelUp"]);
+        Assert.Equal(1, row["sincePrevious"]!["WheelDown"]!.GetValue<long>());
+        foreach (var key in new[] { "late", "pending", "other" }) Assert.Null(row["keyDowns"]![key]);
     }
 
     /// <summary>缺少预期或依据时保持本轮工具对话，只有完整交接才能产生游戏建议。</summary>

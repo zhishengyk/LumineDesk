@@ -588,6 +588,8 @@ public sealed class SupervisorTests
             await WaitUntil(() => Volatile.Read(ref fake.Saves) == 2);
             Assert.Equal(AdvisorPhase.Diagnose, fake.LastInput!.Phase);
             Assert.Equal(2, fake.LastInput.FrameId);
+            Assert.Equal(1, fake.LastInput.ReportedStall?.FrameId);
+            Assert.Equal(observe.Evidence, fake.LastInput.ReportedStall?.Evidence);
             var hint = worker.Offer([3], [2], 3);
             Assert.NotNull(hint);
             worker.Acknowledge(hint);
@@ -597,18 +599,22 @@ public sealed class SupervisorTests
             await WaitUntil(() => fake.Calls == 3 && worker.NeedsFrame);
             Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
             Assert.Equal(3, fake.LastInput.LastDelivery!.FrameId);
+            Assert.Equal(1, fake.LastInput.ReportedStall?.FrameId);
             fake.Answer = observe with { Outcome = "failed" };
             Assert.Null(worker.Offer([5], [2], 5));
             await WaitUntil(() => fake.Calls == 4 && worker.NeedsFrame);
             Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
+            Assert.Equal(1, fake.LastInput.ReportedStall?.FrameId);
             fake.Answer = observe with { RequestDiagnosis = false };
             Assert.Null(worker.Offer([6], [2], 6));
             await WaitUntil(() => fake.Calls == 5 && worker.NeedsFrame);
             Assert.Equal(AdvisorPhase.Diagnose, fake.LastInput!.Phase);
             Assert.Equal("A", fake.LastInput.LastFailedAttempt?.TurnId);
+            Assert.Equal(5, fake.LastInput.ReportedStall?.FrameId);
             Assert.Null(worker.Offer([7], [2], 7));
             await WaitUntil(() => fake.Calls == 6 && worker.NeedsFrame);
             Assert.Equal(AdvisorPhase.Watch, fake.LastInput!.Phase);
+            Assert.Null(fake.LastInput.ReportedStall);
             Assert.Equal(1, worker.Status.Delivered);
         }
         finally

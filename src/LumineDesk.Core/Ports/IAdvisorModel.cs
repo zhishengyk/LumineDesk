@@ -39,7 +39,10 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     Func<double, CancellationToken, Task<AdvisorView>>? RefreshWithHold = null, string? SessionMemory = null,
     InputReviewResult? InputReview = null, ExperienceContext? Experiences = null,
     WorkingNote[]? WorkingNotes = null, AdvisorPhase Phase = AdvisorPhase.Standalone,
-    TaskMarker? PreviousTask = null);
+    TaskMarker? PreviousTask = null, StallReport? ReportedStall = null);
+
+/// <summary>这一次请助手调查的现象，不包含旧方案或攻略。</summary>
+public sealed record StallReport(int FrameId, double At, string Evidence);
 
 /// <summary>本次运行的助手笔记。事实、假设和失败由模型标注，攻略引文核对原文。图片只在多模态字段传送。</summary>
 public sealed record WorkingNote(string Key, string Kind, string Text, string Step, int FrameId,
