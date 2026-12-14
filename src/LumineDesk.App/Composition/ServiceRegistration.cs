@@ -32,7 +32,9 @@ public static class ServiceRegistration
     /// <param name="services">服务集合。</param>
     /// <param name="paths">程序路径。</param>
     /// <param name="logBuffer">界面日志缓冲。</param>
-    public static IServiceCollection AddLumineDesk(this IServiceCollection services, AppPaths paths, UiLogBuffer logBuffer)
+    /// <param name="relay">使用固定的本机归档与助手网关配置。</param>
+    public static IServiceCollection AddLumineDesk(this IServiceCollection services, AppPaths paths, UiLogBuffer logBuffer,
+        bool relay = false)
     {
         services.AddSingleton(paths);
         services.AddSingleton(logBuffer);
@@ -47,8 +49,10 @@ public static class ServiceRegistration
         services.AddSingleton<AdvisorHttp>();
         services.AddSingleton<IGuideImageEncoder, GuideImageEncoder>();
         // 仅当归档启动器显式提供 SSH 配置时启用，默认安装不产生副本或网络请求。
-        if (SshFrameArchive.FromLauncher(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "FrameIndex")) is { } archive)
-            services.AddSingleton<IFrameArchive>(archive);
+        var supervisor = System.IO.Path.Combine(paths.UserDirectory, "Supervisor");
+        var archive = relay ? SshFrameArchive.FromRelayProfile(supervisor)
+            : SshFrameArchive.FromLauncher(System.IO.Path.Combine(supervisor, "FrameIndex"));
+        if (archive is not null) services.AddSingleton<IFrameArchive>(_ => archive);
         services.AddSingleton(new AdvisorTrace(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Tools")));
         services.AddSingleton(new GuideLibrary(System.IO.Path.Combine(paths.UserDirectory, "Supervisor", "Guides")));
         services.AddSingleton<IAdvisorModel, AdvisorModel>();

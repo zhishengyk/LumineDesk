@@ -2,19 +2,48 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
 
 namespace LumineDesk.Infrastructure.Advisor;
 
-/// <summary>从显式配置的 SSH 归档读取原始推理帧。只向同一个存储端发送本机登记的随机请求编号。</summary>
-public sealed class SshFrameArchive(string indexDirectory, string config, string host, string root) : IFrameArchive
+/// <summary>按本机登记的请求编号读取原始帧，或在显式授权的归档主机上组装助手请求。</summary>
+public sealed class SshFrameArchive(string indexDirectory, string config, string host, string root) : IFrameArchive, IDisposable
 {
-    /// <summary>未配置的普通安装不尝试连接 SSH。主机和路径均由启动器指定。</summary>
-    public static SshFrameArchive? FromLauncher(string directory)
+    /// <summary>单独选择的网关与模型；普通归档没有代理。</summary>
+    private AdvisorFrameRelay? _relay;
+
+    /// <summary>只有明确授权的目标能使用此通道。</summary>
+    internal AdvisorFrameRelay? RelayFor(SupervisorSettings settings) =>
+        _relay?.Matches(settings) == true ? _relay : null;
+
+    /// <summary>无密钥的机器本地配置，避免 Windows 提权后丢失启动器进程环境。</summary>
+    private sealed record Profile(string Config, string Host, string Root, string BaseUrl, string Model);
+
+    /// <summary>启动参数只能选择预先设置的配置，不能指定文件、主机或网关。</summary>
+    public static SshFrameArchive FromRelayProfile(string supervisorDirectory)
     {
-        var target = Environment.GetEnvironmentVariable("LUMINEDESK_ARCHIVE_HOST");
-        var folder = Environment.GetEnvironmentVariable("LUMINEDESK_ARCHIVE_ROOT");
-        var file = Environment.GetEnvironmentVariable("LUMINEDESK_ARCHIVE_SSH_CONFIG");
+        var file = Path.Combine(supervisorDirectory, "FrameRelay.json");
+        if (File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("Invalid relay profile");
+        var p = JsonSerializer.Deserialize<Profile>(File.ReadAllBytes(file), AdvisorTools.Json);
+        if (p is null || !SupervisorSettings.ValidEndpoint(p.BaseUrl) || string.IsNullOrWhiteSpace(p.Model))
+            throw new InvalidDataException("Invalid relay destination");
+        var archive = Create(Path.Combine(supervisorDirectory, "FrameIndex"), p.Host, p.Root, p.Config)
+            ?? throw new InvalidDataException("Invalid archive connection");
+        archive._relay = new AdvisorFrameRelay(archive.StartInfo, p.Root, p.BaseUrl.Trim().TrimEnd('/'), p.Model.Trim());
+        return archive;
+    }
+
+    /// <summary>未配置的普通安装不尝试连接 SSH。主机和路径均由启动器指定。</summary>
+    public static SshFrameArchive? FromLauncher(string directory) => Create(directory,
+        Environment.GetEnvironmentVariable("LUMINEDESK_ARCHIVE_HOST"),
+        Environment.GetEnvironmentVariable("LUMINEDESK_ARCHIVE_ROOT"),
+        Environment.GetEnvironmentVariable("LUMINEDESK_ARCHIVE_SSH_CONFIG"));
+
+    /// <summary>两种入口共享路径和主机别名校验。</summary>
+    private static SshFrameArchive? Create(string directory, string? target, string? folder, string? file)
+    {
         if (string.IsNullOrEmpty(target) || !Regex.IsMatch(target, @"\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z") ||
             string.IsNullOrEmpty(folder) || !folder.StartsWith('/') ||
             string.IsNullOrEmpty(file) || !Path.IsPathFullyQualified(file) || !File.Exists(file)) return null;
@@ -88,21 +117,30 @@ public sealed class SshFrameArchive(string indexDirectory, string config, string
                     except (OSError,ValueError,KeyError,TypeError): continue
         """;
 
+    /// <summary>固定的系统 SSH，禁用交互和端口转发。命令行不含密钥、帧号或模型请求。</summary>
+    private ProcessStartInfo StartInfo(string command)
+    {
+        var ssh = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
+        var start = new ProcessStartInfo(ssh)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false, true),
+        };
+        foreach (var arg in new[] { "-F", config, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", host, command })
+            start.ArgumentList.Add(arg);
+        return start;
+    }
+
     /// <summary>在独立进程中批量读图。关闭交互和转发，沿用已验证的主机密钥。超时或取消会回收进程。</summary>
     public async Task<IReadOnlyDictionary<int, byte[]>> ReadAsync(Guid run, int[] frameIds, CancellationToken token)
     {
         var result = new Dictionary<int, byte[]>();
         var map = Resolve(run, frameIds, token);
         if (map.Count == 0) return result;
-        var ssh = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
-        var start = new ProcessStartInfo(ssh)
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-            RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false),
-        };
-        foreach (var arg in new[] { "-F", config, "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", host, "python3 -I -B -" })
-            start.ArgumentList.Add(arg);
+        var start = StartInfo("python3 -I -B -");
         var payload = JsonSerializer.SerializeToUtf8Bytes(new { root, ids = map.Keys.Select(id => id.ToString("N")) });
         var program = $"import json, base64\nrequest=json.loads(base64.b64decode('{Convert.ToBase64String(payload)}'))\n" + Reader;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -131,4 +169,7 @@ public sealed class SshFrameArchive(string indexDirectory, string config, string
             if (!process.HasExited) process.Kill(true);
         }
     }
+
+    /// <inheritdoc />
+    public void Dispose() => _relay?.Dispose();
 }

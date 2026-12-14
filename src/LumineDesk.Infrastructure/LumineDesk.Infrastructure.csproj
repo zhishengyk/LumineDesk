@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LumineDesk.Infrastructure.Tests" />
+    <EmbeddedResource Include="Advisor\frame_relay.py" LogicalName="LumineDesk.Advisor.frame_relay.py" />
   </ItemGroup>
 
 </Project>

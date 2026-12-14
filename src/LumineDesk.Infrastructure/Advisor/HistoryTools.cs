@@ -38,8 +38,7 @@ internal sealed class HistoryTools(IAdvisorHistory history)
     public int Reads { get; private set; }
 
     /// <summary>构造一条图像内容，无需解码、缩放或重新压缩。</summary>
-    internal static object Image(byte[] jpeg) =>
-        new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + Convert.ToBase64String(jpeg) } };
+    internal static object Image(byte[] jpeg) => new GameFrameImage(jpeg);
 
     /// <summary>把用户指定模型此前选好的记录放在本次当前画面之前。</summary>
     internal void Prefetch(IEnumerable<HistoryRead> requests, List<object> content)

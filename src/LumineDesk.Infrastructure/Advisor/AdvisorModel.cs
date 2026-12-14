@@ -121,7 +121,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         tools.Prefetch(content, execution);
         AdvisorTools.AppendComparison(content, input.History, execution);
         content.Add(new { type = "text", text = tools.FrameReview + "\nCurrent frame:" });
-        content.Add(HistoryTools.Image(input.Jpeg));
+        content.Add(new GameFrameImage(input.Jpeg, current: true, waiting: input.WaitRemainingSeconds > 0));
         if (execution is null) tools.AppendRecentKeys(content, input.History, input.FrameId);
         var instructions = tools.ExperienceCount is null ? Instructions : Instructions +
             "\n用 memory_* 按需查阅、保存、修订或删除同游戏的跨局经验。";
@@ -150,8 +150,10 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         if (!string.IsNullOrWhiteSpace(settings.ReasoningEffort))
             payload["reasoning_effort"] = settings.ReasoningEffort.Trim();
         if (tools.Length > 0) payload["tools"] = tools;
-        var raw = await http.ModelAsync(settings, "chat/completions", payload, token,
-            bytes => observation?.Log("model_request", new { bytes, settings.UploadKibPerSecond })).ConfigureAwait(false);
+        var raw = observation is not null && archive is SshFrameArchive ssh && ssh.RelayFor(settings) is { } relay
+            ? await relay.ChatAsync(settings, payload, observation.Log, token).ConfigureAwait(false)
+            : await http.ModelAsync(settings, "chat/completions", payload, token,
+                bytes => observation?.Log("model_request", new { bytes, settings.UploadKibPerSecond })).ConfigureAwait(false);
         return JsonNode.Parse(raw)?["choices"]?[0]?["message"] ?? throw new JsonException("Missing message");
     }
 

@@ -679,7 +679,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         var timing = CanInspect && (input.WaitRemainingSeconds > 0 || view.HoldRemainingSeconds is not null)
             ? "waitRemainingSeconds 是此刻剩余的输入暂停时间，查资料也计时。需要时可用 current_frame(holdSeconds) 重新取图。\n" : "";
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + timing + (Continuous ? "" : Review) });
-        images.Add(HistoryTools.Image(view.Jpeg));
+        images.Add(new GameFrameImage(view.Jpeg, current: true,
+            waiting: view.WaitRemainingSeconds > 0 || view.HoldRemainingSeconds > 0));
         if (execution is null) AppendRecentKeys(images, view.History, view.FrameId);
         return JsonSerializer.Serialize(new { view.FrameId, view.At, view.HoldRemainingSeconds, waitRemainingSeconds,
             reviewElapsedSeconds, history = view.History.Index }, Json);

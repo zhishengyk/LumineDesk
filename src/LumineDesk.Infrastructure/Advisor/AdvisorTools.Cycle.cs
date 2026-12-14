@@ -118,7 +118,7 @@ internal sealed partial class AdvisorTools
         if (execution is null) AppendRecentKeys(content, input.History, input.FrameId);
         AppendCycleComparison(content, execution, previous);
         content.Add(new { type = "text", text = $"当前画面 frameId={input.FrameId}" });
-        content.Add(HistoryTools.Image(input.Jpeg));
+        content.Add(new GameFrameImage(input.Jpeg, current: true, waiting: input.WaitRemainingSeconds > 0));
         return [new { role = "system", content = CyclePrompt() }, new { role = "user", content }];
     }
 

@@ -27,10 +27,14 @@ internal sealed partial class AdvisorTools
         if (ids is not { Length: > 0 } || ids.Any(i => i <= 0 ||
                 (requested.Equals(index.Run, StringComparison.OrdinalIgnoreCase) && i > _frame)))
             return "Choose positive frame ids already observed in this run.";
-        IReadOnlyDictionary<int, byte[]> found;
+        IReadOnlyDictionary<int, object> found;
         try
         {
-            found = await archive!.ReadAsync(run, ids, token).ConfigureAwait(false);
+            if (archive is SshFrameArchive ssh && ssh.RelayFor(settings) is { } relay)
+                found = await relay.LocateAsync(ssh.Resolve(run, ids, token), token).ConfigureAwait(false);
+            else
+                found = (await archive!.ReadAsync(run, ids, token).ConfigureAwait(false))
+                    .ToDictionary(p => p.Key, p => HistoryTools.Image(p.Value));
         }
         catch (Exception error) when (!token.IsCancellationRequested)
         {
@@ -40,9 +44,9 @@ internal sealed partial class AdvisorTools
         token.ThrowIfCancellationRequested();
         foreach (var id in ids)
         {
-            if (!found.TryGetValue(id, out var jpeg)) continue;
+            if (!found.TryGetValue(id, out var image)) continue;
             images.Add(new { type = "text", text = $"Archived game image, run {run:N}, frameId {id} (not live)" });
-            images.Add(HistoryTools.Image(jpeg));
+            images.Add(image);
         }
         _priorReads++;
         var response = new { run = run.ToString("N"), attached = ids.Where(found.ContainsKey).ToArray(),

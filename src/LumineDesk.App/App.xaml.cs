@@ -81,8 +81,22 @@ public partial class App
         });
         builder.Logging.ClearProviders();
         builder.Logging.AddSerilog(Log.Logger, dispose: true);
-        builder.Services.AddLumineDesk(paths, logBuffer);
+        var relay = e.Args is ["--archive-relay", ..];
+        try
+        {
+            builder.Services.AddLumineDesk(paths, logBuffer, relay);
+        }
+        catch (Exception error) when (relay && error is IOException or InvalidDataException or
+                                       System.Text.Json.JsonException or UnauthorizedAccessException)
+        {
+            Log.Error("Frame relay profile unavailable ({Reason})", error.GetType().Name);
+            MessageBox.Show("无法读取助手归档配置 User/Supervisor/FrameRelay.json。请检查配置及 SSH 路径。",
+                "LumineDesk", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown();
+            return;
+        }
         _host = builder.Build();
+        if (relay) Log.Information("Advisor frame relay profile loaded");
 
         // 界面翻译放进应用资源，XAML 中的 {l:Tr ...} 由此取译文；必须在创建任何窗口之前。
         _host.Services.GetRequiredService<Translator>().Install(Resources);
@@ -100,7 +114,7 @@ public partial class App
         window.Show();
 
         // 保存的地址非空时在后台连接一次；成功则第 1 步直接显示为已完成。
-        _ = ConnectAndStartAsync(_host.Services.GetRequiredService<LauncherViewModel>(), e.Args);
+        _ = ConnectAndStartAsync(_host.Services.GetRequiredService<LauncherViewModel>(), relay ? e.Args[1..] : e.Args);
     }
 
     /// <summary>只在本次启动的初始连接成功后尝试自动运行。重连和手动停止不会重新触发。</summary>
