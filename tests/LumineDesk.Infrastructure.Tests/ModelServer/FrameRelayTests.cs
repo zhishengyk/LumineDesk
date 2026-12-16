@@ -52,9 +52,14 @@ public sealed class FrameRelayTests
     [Fact]
     public void OnlyMostRecentHoldCanProvideAnUnsentFrame()
     {
-        var history = new GameFrameImage([1], waiting: true);
-        var hold = new GameFrameImage([2], current: true, waiting: true);
-        var live = new GameFrameImage([3], current: true);
+        var run = Guid.NewGuid().ToString("N");
+        var history = new GameFrameImage([1], waiting: true, run: run, frameId: 1);
+        var hold = new GameFrameImage([2], current: true, waiting: true, run: run, frameId: 2);
+        var live = new GameFrameImage([3], current: true, run: run, frameId: 3);
+        Assert.Null(history.Keyframe);
+        Assert.Null(live.Keyframe);
+        Assert.Equal((Guid.Parse(run), 2), hold.Keyframe!.Value);
+        Assert.Null(new GameFrameImage([2], current: true, waiting: true, run: "../", frameId: 2).Keyframe);
         var frames = new FrameReferenceWriter();
         var options = new JsonSerializerOptions(AdvisorTools.Json) { Converters = { frames } };
         JsonSerializer.Serialize(new[] { hold, history }, options);
@@ -84,6 +89,7 @@ public sealed class FrameRelayTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => relay.ChatAsync(settings, new { }, (_, _) => { }, default));
         Assert.Equal(0, starts);
         Assert.Contains("def serve()", Encoding.UTF8.GetString(AdvisorFrameRelay.ProgramBytes()));
+        Assert.Contains("class Gallery:", AdvisorFrameRelay.SpatialProgram());
     }
 
     /// <summary>连接失败只尝试一次，日志不包含密钥或图像。</summary>

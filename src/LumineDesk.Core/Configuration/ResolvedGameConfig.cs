@@ -15,4 +15,8 @@ public sealed record ResolvedGameConfig(
     string? ProcessName,
     IReadOnlySet<string> HandoffReleaseKeys,
     IReadOnlyDictionary<string, ActionKind> ActionProfile,
-    ContinuitySettings Continuity);
+    ContinuitySettings Continuity)
+{
+    /// <summary>启动时冻结的指针保护区域。</summary>
+    public IReadOnlyList<ClickRegion> BlockedClickRegions { get; init; } = [];
+}

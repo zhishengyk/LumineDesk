@@ -4,6 +4,8 @@
   "strings": {
     "supervisor": {
       "timedWait": "Allow timed waits while the assistant observes",
+      "spatialMemory": "Recall similar places (requires a remote vision model)",
+      "intervene": "Allow step-by-step help when stuck (movement, camera, interaction, menus and clicks)",
       "timeLeft": "Seconds left in wait ",
       "title": "Task assistant",
       "enable": "Enable task assistant",

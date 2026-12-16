@@ -30,4 +30,10 @@ public interface IGameWindow
 
     /// <summary>开启或解除把鼠标限制在客户区内（ClipCursor）。</summary>
     void SetCursorClip(bool enabled);
+
+    /// <summary>在前台游戏客户区定位或复核可见指针，坐标为千分比。未实现的平台拒绝。</summary>
+    bool TryPoint(int x, int y, bool verifyOnly) => false;
+
+    /// <summary>读取前台游戏客户区内的实际指针位置（千分比）。不可核实时返回空。</summary>
+    (int X, int Y)? CursorPosition() => null;
 }

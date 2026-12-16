@@ -11,7 +11,7 @@ internal sealed class HistoryTools(IAdvisorHistory history)
     /// <summary>原生函数协议。精确读取和游标分页使用同一接口。</summary>
     internal static readonly JsonNode Schema = JsonNode.Parse("""
         {"type":"function","function":{"name":"read_history",
-         "description":"Read history, newest first. Choose how much. actions = executed batches, 33ms slices with keys, mouse dx/dy and wheel. interruptedFromPrevious lists holds released between batches. decisions = Lumine2 text and action status. frames = earlier images. These share ids within the current run. observations = saved notes and attempts with separate ids, run and frameId. task_changes = changes to the tracked task or prerequisite, including past runs. Times are Unix seconds. Follow nextBefore for older pages.",
+         "description":"Read history, newest first. Choose how much. actions = executed batches, 33ms slices with keys, mouse dx/dy and wheel. interruptedFromPrevious lists holds released between batches. decisions = Lumine2 text and action status. frames = earlier images. These share ids within the current run. observations = saved notes and attempts with separate ids, run and frameId. task_changes = changes to activeTask, tracked step or prerequisite, including past runs. Times are Unix seconds. Follow nextBefore for older pages.",
          "parameters":{"type":"object","properties":{
            "kind":{"type":"string","enum":["actions","decisions","observations","frames","task_changes","interactions"]},
            "find":{"type":"string","description":"For observations only. Look up a landmark, action or step in saved notes across runs for this goal. Literal substring, case insensitive."},

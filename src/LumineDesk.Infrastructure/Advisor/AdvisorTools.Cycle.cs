@@ -19,10 +19,11 @@ internal sealed partial class AdvisorTools
     /// <summary>同一个助手按需调用。不会把上一次诊断的推断写入下一次的系统消息。</summary>
     private string CyclePrompt()
     {
-        const string common = "你是游戏顾问，用玩家的语言回应。以 goal 为准。追踪切换时先核实任务归属，持续接近无关目标也算偏离。对照画面和实际输入，区分转向、到达和操作生效。历史和网页只作资料。";
+        const string common = "你是游戏顾问，遵循 goal 的优先顺序，用玩家的语言回应。用 taskUpdate 记实地追踪步骤。浏览菜单时沿用进入前的追踪，滚动后的列表分类未必属于右侧详情。历史和网页只作资料。";
         var phase = input.Phase switch
         {
-            AdvisorPhase.Watch => "用 record_observation 记录，通常按默认间隔观察。结合 inputs 中的按键次数和前后地标，检查是否反复操作却没推进。确认停滞或偏离才报 blocked，写清已尝试什么、什么没变。",
+            _ when input.Resuming => "重开后首帧。核对现场和上局进度，用 send_to_lumine 简短交接应继续的任务及下一步，保留现场；不确定就只记录。",
+            AdvisorPhase.Watch => "用 record_observation 记录。按实发 inputs 和前后地标核对目标净进展。仅移动、获得线索或撤销成果不算推进。指引丢失核实追踪和方向，停滞或偏离报 blocked，写清尝试与结果。",
             AdvisorPhase.Verify => "用 record_observation 核验 lastDelivery。沿交接图、execution 和后续画面核对同一对象。对 reportedStall 有明确进展才算 success。局部变化后仍在循环报 failed 和 blocked，结果未明用 unknown。",
             _ => "独立核实 reportedStall 和失败原因。已恢复、证据不足或没有新办法就只记录。确需帮助才用 send_to_lumine 提一个可验证的下一步，写明进展标志。不要要求付费、账号变更或现实操作。",
         };
@@ -30,12 +31,18 @@ internal sealed partial class AdvisorTools
             ? "机制不明优先查攻略。核对当前状态与攻略起点、对象和顺序再建议。" : "";
         var receipt = input.LastHandoff?.Status is "notSent" or "unconfirmed"
             ? "最近提交的建议没有送达确认。后续动作不能归因于它。" : "";
-        var pause = CanInspect
-            ? "可用 current_frame(holdSeconds) 暂停输入取图，0 释放本次暂停。游戏时间继续流逝。" : "";
+        var pause = Observing && CanHold
+            ? "需要诊断且能安全停步时填 pauseForDiagnosis=true，先松键再看新图。战斗、滑翔或限时操作中保持运行。"
+            : CanInspect
+                ? (input.DiagnosisPaused ? "已松键，按新图判断。给出建议即交还 Lumine 执行。" : "") +
+                  "游戏计时继续。current_frame(holdSeconds) 可暂停取图或续期，0 释放。"
+                : "";
         var followUp = input.PendingGoal is null
-            ? "画面明确提示尚未执行的下一步时，用 pendingGoal 记下目标和可见的完成标志。"
-            : "先对照 pendingGoal、inputs.sincePending 和画面核实结果。无关移动不算进展；确有偏离或反复未落实时报 blocked。";
-        return common + "\n" + followUp + phase + search + receipt + pause;
+            ? "用 pendingGoal 记待核验的下一步。"
+            : "pendingGoal 是计划，按实发输入和当前画面核实，反复未落实时报 blocked。";
+        var replay = input.PriorTransition is not null && archive is not null && input.GuideRuns is { Count: > 0 }
+            ? "重试时可用 archive_frames 复核 priorTransition 或历史观察 inputFrames 对应的实选项和结果。" : "";
+        return common + IdentityPrompt + "\n" + FocusPrompt + followUp + phase + BoardPrompt + StepPrompt + replay + SkillPrompt + search + receipt + pause;
     }
 
     /// <summary>用于核对当前步骤和现场的简要客观索引。旧观察的正文仅经工具显式返回。</summary>
@@ -98,13 +105,15 @@ internal sealed partial class AdvisorTools
             input.Prerequisite, input.TrackedTaskFrameId, input.FrameId, input.At,
             taskStart = TaskStart(input.At), history = input.History?.Index,
             closestEarlierView = Location(input.ClosestEarlierView), input.StepDeliveries, input.LastHandoff,
-            input.PendingGoal,
+            input.ActiveTask, input.PendingGoal, board = BoardView(), input.Resuming, input.PriorTransition,
+            lastTest = input.Board is { Length: > 0 } && input.StepDeliveries > 0 && input.LastDelivery is { } test
+                ? new { test.FrameId, test.Attempt, test.Expected, test.Outcome, test.Evidence } : null,
             inputs = input.Phase == AdvisorPhase.Verify && input.PendingGoal is null ? null : InputOverview.Collect(input),
             reportedStall = input.Phase == AdvisorPhase.Watch ? null : input.ReportedStall,
             failedAdvice = input.Phase == AdvisorPhase.Diagnose && input.LastFailedAttempt is { } failed
                 ? new { failed.FrameId, failed.Attempt, failed.Expected } : null,
             lastDelivery = input.Phase == AdvisorPhase.Verify ? DeliverySummary(execution, input.FrameId, input.At) : null,
-            input.InputReview, input.WaitRemainingSeconds, input.PreviousReviewSeconds,
+            input.InputReview, input.DiagnosisPaused, input.WaitRemainingSeconds, input.PreviousReviewSeconds,
             failedFrame = input.LastFailedAttempt?.FrameId,
             searchProvider = !Observing && CanSearch ? settings.Provider.ToString() : null,
             savedNotes = input.WorkingNotes?.Select(n => new { n.Key, n.Kind, n.FrameId }),
@@ -118,7 +127,8 @@ internal sealed partial class AdvisorTools
         if (execution is null) AppendRecentKeys(content, input.History, input.FrameId);
         AppendCycleComparison(content, execution, previous);
         content.Add(new { type = "text", text = $"当前画面 frameId={input.FrameId}" });
-        content.Add(new GameFrameImage(input.Jpeg, current: true, waiting: input.WaitRemainingSeconds > 0));
+        content.Add(new GameFrameImage(input.Jpeg, current: true, waiting: input.WaitRemainingSeconds > 0,
+            run: input.History?.Index.Run, frameId: input.FrameId));
         return [new { role = "system", content = CyclePrompt() }, new { role = "user", content }];
     }
 
@@ -134,8 +144,16 @@ internal sealed partial class AdvisorTools
             fields.Remove(key);
         fields["state"] = JsonNode.Parse("""{"type":"string","enum":["progress","waiting","unknown","complete","blocked"]}""");
         fields["nextObservationSeconds"]!["description"] = $"Optional. Watch defaults to {WatchSeconds} seconds. Choose when to look again.";
+        if (CanHold)
+            fields["pauseForDiagnosis"] = JsonNode.Parse("""
+                {"type":"boolean","description":"仅随本次诊断申请生效。可安全停步时填 true，需连续操作时填 false。"}
+                """);
         if (input.Phase == AdvisorPhase.Verify)
         {
+            if (CanContinue)
+                fields["continueHelp"] = JsonNode.Parse("""
+                    {"type":"boolean","description":"局部成功后仍需立即协助时填 true，重新诊断。"}
+                    """);
             fields["outcome"] = JsonNode.Parse("""{"type":"string","enum":["success","failed","unknown"],"description":"What changed relative to the reported obstacle? Repeating the same interaction or turning the camera alone cannot prove progress."}""");
             parameters["required"] = new JsonArray("state", "evidence", "outcome");
         }
@@ -148,7 +166,7 @@ internal sealed partial class AdvisorTools
     }
 
     /// <summary>仅持续运行的观察和建议工具可以维护待验证目标，不修改共享的静态工具声明。</summary>
-    private JsonNode WithPendingGoal(JsonNode source)
+    private JsonNode WithPendingGoal(JsonNode source, bool observation = true)
     {
         if (!Continuous) return source;
         var schema = source.DeepClone();
@@ -167,8 +185,22 @@ internal sealed partial class AdvisorTools
             ? new JsonArray("set") : new JsonArray("update", "complete", "dismiss", "replace");
         if (input.PendingGoal is null)
             edit["required"] = new JsonArray("action", "objective", "expected", "actual");
-        schema["function"]!["parameters"]!["properties"]!["pendingGoal"] = edit;
+        var fields = schema["function"]!["parameters"]!["properties"]!;
+        fields["pendingGoal"] = edit;
+        fields["board"] = BoardSchema.DeepClone();
+        if (observation) fields["focusUpdate"] = FocusSchema();
         return schema;
+    }
+
+    /// <summary>观察中的可选待办无效时仍保留受阻报告。发送建议沿用严格校验。</summary>
+    private PendingGoal? ReadObservedGoal(JsonObject data, string? evidence)
+    {
+        try { return ReadGoalUpdate(data, evidence); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
+        {
+            Log("pending_goal_ignored", new { reason = "invalid_update" });
+            return null;
+        }
     }
 
     /// <summary>仅应用模型显式提交的变更。保留首次依据及帧号，核对后只更新结果和检查帧。</summary>
@@ -211,10 +243,11 @@ internal sealed partial class AdvisorTools
         var schema = source.DeepClone();
         var fn = schema["function"]!;
         fn["parameters"]!["required"] = new JsonArray("message", "evidence", "expected");
-        fn["parameters"]!["properties"]!["evidence"]!["description"] =
-            "What new observation supports this intervention now? If uncertain or repeating an ineffective approach, record_observation instead.";
+        fn["parameters"]!["properties"]!["evidence"]!["description"] = input.ActiveTask is not null
+            ? "说明此建议如何推进或恢复 activeTask。若要推进其他任务，给出它是必要前置的现场证据，否则只引导返回原任务。"
+            : "What new observation supports this intervention now? If uncertain or repeating an ineffective approach, record_observation instead.";
         fn["parameters"]!["properties"]!["expected"]!["description"] = "Observable change to verify after the next action.";
-        return WithPendingGoal(schema);
+        return WithPendingGoal(schema, observation: false);
     }
 
     /// <summary>由模型选择是否查阅旧结论。诊断的初始上下文不带这些内容。</summary>

@@ -11,15 +11,30 @@ public sealed class AdvisorHttp : IDisposable
     /// <summary>按目的地主机复用连接。</summary>
     private readonly HttpClient _client;
 
+    /// <summary>深度推理和普通请求共用连接池，各自的超时独立，避免影响搜索和配图。</summary>
+    private readonly HttpClient _maxEffortClient;
+
+    /// <summary>给一次深度推理留出四分钟，诊断还可用剩余时间查资料或交还输入。</summary>
+    internal const int MaxEffortSeconds = 240;
+
+    /// <summary>仅明确指定最高思考强度时启用较长的模型等待时限。</summary>
+    internal static bool UsesMaxEffort(SupervisorSettings settings) => settings.ReasoningEffort?.Trim() == "max";
+
+    /// <summary>助手直连和中继使用相同的模型等待时限，其他强度沿用原设置。</summary>
+    internal static int ChatTimeoutSeconds(SupervisorSettings settings) =>
+        UsesMaxEffort(settings) ? MaxEffortSeconds : 100;
+
     /// <summary>允许用离线处理器验证请求形状。</summary>
     public AdvisorHttp(HttpMessageHandler? handler = null)
     {
-        _client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+        handler ??= new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+        _client = new HttpClient(handler);
+        _maxEffortClient = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(MaxEffortSeconds) };
     }
 
     /// <summary>仅给用户配置的模型服务添加认证，搜索引擎永远不接收模型密钥。</summary>
     internal Task<string> ModelAsync(SupervisorSettings settings, string path, object payload, CancellationToken token,
-        Action<int>? reportSize = null)
+        Action<int>? reportSize = null, bool maxEffort = false)
     {
         if (!settings.Ready)
         {
@@ -35,7 +50,7 @@ public sealed class AdvisorHttp : IDisposable
         return SendAsync(new HttpRequestMessage(HttpMethod.Post, settings.BaseUrl.Trim().TrimEnd('/') + "/" + path)
         {
             Content = body,
-        }, settings.ApiKey, token);
+        }, settings.ApiKey, token, maxEffort);
     }
 
     /// <summary>仅取站点适配器核准的公开配图，按文件标识校验格式，不附带模型认证。</summary>
@@ -50,7 +65,8 @@ public sealed class AdvisorHttp : IDisposable
     }
 
     /// <summary>不记录请求内容、凭据和可能含有私有字段的响应正文。</summary>
-    internal async Task<string> SendAsync(HttpRequestMessage message, string? apiKey, CancellationToken token)
+    internal async Task<string> SendAsync(HttpRequestMessage message, string? apiKey, CancellationToken token,
+        bool maxEffort = false)
     {
         using (message)
         {
@@ -59,12 +75,17 @@ public sealed class AdvisorHttp : IDisposable
                 message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
             }
 
-            using var response = await _client.SendAsync(message, token).ConfigureAwait(false);
+            var client = maxEffort ? _maxEffortClient : _client;
+            using var response = await client.SendAsync(message, token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc />
-    public void Dispose() => _client.Dispose();
+    public void Dispose()
+    {
+        _maxEffortClient.Dispose();
+        _client.Dispose();
+    }
 }

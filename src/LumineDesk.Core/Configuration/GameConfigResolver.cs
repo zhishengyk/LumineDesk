@@ -28,8 +28,11 @@ public static class GameConfigResolver
         var releaseKeys = ParseKeys(profile?.HandoffReleaseKeys ?? settings.DefaultHandoffReleaseKeys);
         var actionProfile = ActionProfile.Parse(profile?.ActionProfile);
         var continuity = settings.ActionContinuity.Validate();
+        var regions = profile?.BlockedClickRegions?.ToArray() ?? [];
+        if (regions.Any(region => region is null || !region.IsValid()))
+            throw new ArgumentException("blocked_click_regions requires ordered bounds in 0..1000");
         return new ResolvedGameConfig(game, instruction, string.IsNullOrEmpty(processName) ? null : processName,
-            releaseKeys, actionProfile, continuity);
+            releaseKeys, actionProfile, continuity) { BlockedClickRegions = regions };
     }
 
     /// <summary>把协议按键名列表规范化为集合。</summary>

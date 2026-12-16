@@ -246,7 +246,10 @@ public sealed class SessionService
                 settings.Capture.Mode, settings.UserTakeover.EffectivePauseSeconds, debug.SimulateGame,
                 settings.Capture.JpegQuality));
             using var mouse = debug.SimulateGame ? null : _mouseSettings.Apply();
-            using var game = new GameController(new GameControllerOptions(), environment.Window, environment.Input,
+            var controls = new GameControllerOptions { BlockedClickRegions = config.BlockedClickRegions };
+            if (controls.BlockedClickRegions.Count > 0)
+                _logger.LogInformation("Blocked click regions: {Count}", controls.BlockedClickRegions.Count);
+            using var game = new GameController(controls, environment.Window, environment.Input,
                 environment.Frames, environment.Encoder, environment.Waiter, _clock, stop, monitor, _logger);
             var inference = new InferenceStep(model, environment.Encoder, _clock, frameSize, stop, supervisor);
             var loop = new AgentLoop(new AgentLoopOptions

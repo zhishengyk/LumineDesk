@@ -18,7 +18,8 @@ public sealed class SshFrameArchive(string indexDirectory, string config, string
         _relay?.Matches(settings) == true ? _relay : null;
 
     /// <summary>无密钥的机器本地配置，避免 Windows 提权后丢失启动器进程环境。</summary>
-    private sealed record Profile(string Config, string Host, string Root, string BaseUrl, string Model);
+    private sealed record Profile(string Config, string Host, string Root, string BaseUrl, string Model,
+        string? SpatialRoot = null, string? SpatialPython = null);
 
     /// <summary>启动参数只能选择预先设置的配置，不能指定文件、主机或网关。</summary>
     public static SshFrameArchive FromRelayProfile(string supervisorDirectory)
@@ -31,7 +32,8 @@ public sealed class SshFrameArchive(string indexDirectory, string config, string
             throw new InvalidDataException("Invalid relay destination");
         var archive = Create(Path.Combine(supervisorDirectory, "FrameIndex"), p.Host, p.Root, p.Config)
             ?? throw new InvalidDataException("Invalid archive connection");
-        archive._relay = new AdvisorFrameRelay(archive.StartInfo, p.Root, p.BaseUrl.Trim().TrimEnd('/'), p.Model.Trim());
+        archive._relay = new AdvisorFrameRelay(archive.StartInfo, p.Root, p.BaseUrl.Trim().TrimEnd('/'), p.Model.Trim(),
+            p.SpatialRoot, p.SpatialPython);
         return archive;
     }
 

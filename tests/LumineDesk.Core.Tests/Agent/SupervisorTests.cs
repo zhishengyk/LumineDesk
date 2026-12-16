@@ -10,6 +10,417 @@ namespace LumineDesk.Core.Tests.Agent;
 /// <summary>离线回放通用停滞、联网核对、接管和过期反馈。</summary>
 public sealed class SupervisorTests
 {
+    /// <summary>新会话先核对已接取任务，只能建议；没有旧任务时立即放行。接管后不会再次触发。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ColdStartReviewsAnUnfinishedTaskOnce(bool unfinished)
+    {
+        var prior = new TaskFocus(unfinished ? "advance" : "complete", "Tower", "Open the door",
+            "Reach top", "Journal", "old", 12);
+        var fake = new Replay
+        {
+            Gate = new(TaskCreationOptions.RunContinuationsAsynchronously), CancelGate = true,
+            Saved = [new("", "", "", "", "", "", "progress", Run: "old", FocusUpdate: prior)],
+            Answer = Stuck with { Hint = "", NextObservationSeconds = 0 }
+        };
+        fake.Options.AllowTimedWait = fake.Options.AllowIntervention = true;
+        var worker = new SupervisorWorker(fake.Context(true) with { CheckResume = true }, fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => fake.Calls == 1);
+            Assert.Equal(unfinished, worker.WaitRemainingSeconds > 0);
+            Assert.Equal(unfinished, fake.LastInput!.Resuming);
+            Assert.Null(fake.LastInput.Intervene);
+            fake.Gate.SetResult();
+            await WaitUntil(() => worker.NeedsFrame);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            worker.Offer([2], [0], 2);
+            await WaitUntil(() => fake.Calls == 2);
+            Assert.False(fake.LastInput!.Resuming);
+            Assert.Equal(AdvisorPhase.Watch, fake.LastInput.Phase);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>短操作只能是授权动作，结尾强制松键，转向总量与指定量一致。</summary>
+    [Fact]
+    public void BoundedGameStepsReleaseAndRejectOtherInput()
+    {
+        var turn = SupervisorWorker.Slices(new("look", Dx: -301, Dy: 34));
+        Assert.Equal(-301, turn.Sum(s => s.Dx));
+        Assert.Equal(34, turn.Sum(s => s.Dy));
+        Assert.Equal(ActionSlice.Empty, SupervisorWorker.Slices(new("f"))[^1]);
+        Assert.Equal(-1, SupervisorWorker.Slices(new("scroll", -1)).Sum(s => s.Wheel));
+        Assert.Equal(31, SupervisorWorker.Slices(new("w", 1000)).Length);
+        Assert.Equal(106, SupervisorWorker.Slices(new("d", 3500)).Length);
+        var jump = SupervisorWorker.Slices(new("jump_forward"));
+        Assert.Equal(2, jump.Count(s => s.Keys.Contains("space")));
+        Assert.All(jump[..^1], s => Assert.Contains("w", s.Keys));
+        Assert.Equal(ActionSlice.Empty, jump[^1]);
+        Assert.Equal("v", Assert.Single(SupervisorWorker.Slices(new("v"))[0].Keys));
+        var taps = SupervisorWorker.Slices(new("double_space"));
+        Assert.Equal([0, 1, 8, 9], Enumerable.Range(0, taps.Length).Where(i => taps[i].Keys.Contains("space")));
+        Assert.Equal(ActionSlice.Empty, taps[^1]);
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(new("double_space", 3)));
+        Assert.Equal(ActionSlice.Empty, Assert.Single(SupervisorWorker.Slices(new("point", Dx: 600, Dy: 700))));
+        Assert.Equal("j", Assert.Single(SupervisorWorker.Slices(new("j"))[0].Keys));
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(new("point", Dx: 1000, Dy: 20)));
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(new("click")));
+        foreach (var bad in new GameStep[] { new("alt"), new("LMB"), new("f", 300), new("w", 3501),
+                     new("look", Dx: int.MinValue), new("scroll", 10), new("a", 110, 3) })
+            Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(bad));
+    }
+
+    /// <summary>拖动复用一次性定位，校验两端，位移在输入基准下无累积舍入误差。</summary>
+    [Fact]
+    public void MapDragRequiresTwoValidPositionsAndReleases()
+    {
+        var start = new GameStep("point", Dx: 200, Dy: 800);
+        var end = new GameStep("drag", Dx: 700, Dy: 300);
+        var actions = SupervisorWorker.Drag(start, end);
+        Assert.Equal(960, actions.Sum(a => a.Dx));
+        Assert.Equal(-540, actions.Sum(a => a.Dy));
+        Assert.Equal(ActionSlice.Empty, actions[^1]);
+        Assert.All(actions[..^1], a => Assert.Equal("LMB", Assert.Single(a.Keys)));
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Drag(start, end with { Dx = 1000 }));
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Drag(start, start with { Op = "drag" }));
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Drag(start with { Op = "click" }, end));
+    }
+
+    /// <summary>右拖只按右键，Tab 只短按一次，两者均须单独核验，不能混入连续动作。</summary>
+    [Fact]
+    public void RightDragAndTabRequireIndependentInspection()
+    {
+        var start = new GameStep("point", Dx: 730, Dy: 400);
+        var end = new GameStep("right_drag", Dx: 320, Dy: 510);
+        var turn = SupervisorWorker.Drag(start, end);
+        Assert.All(turn[..^1], slice => Assert.Equal("RMB", Assert.Single(slice.Keys)));
+        Assert.Equal(-787, turn.Sum(slice => slice.Dx));
+        Assert.Equal(118, turn.Sum(slice => slice.Dy));
+        Assert.Equal(ActionSlice.Empty, turn[^1]);
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Drag(start, start with { Op = "right_drag" }));
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Drag(start, end with { Dy = 1000 }));
+        var tab = SupervisorWorker.Slices(new("tab"));
+        Assert.Equal(3, tab.Length);
+        Assert.All(tab[..^1], slice => Assert.Equal("tab", Assert.Single(slice.Keys)));
+        Assert.Equal(ActionSlice.Empty, tab[^1]);
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(new("tab", 54)));
+        foreach (var op in new GameStep[] { end, new("tab") })
+            Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(new("burst") { Actions = [op] }));
+    }
+
+    /// <summary>同一个输入批次完成转向、前进、起跳和两次按键，不存在模型往返。</summary>
+    [Fact]
+    public void BurstRunsInOrderWithLocalTimingAndReleases()
+    {
+        var sequence = new GameStep("burst") { Actions = [new("look", Dx: -125, Dy: 43),
+            new("w", 500), new("jump_forward"), new("delay", 200), new("double_space")] };
+        var slices = SupervisorWorker.Slices(sequence);
+        Assert.Equal(7 + 16 + 31 + 6 + 11, slices.Length);
+        Assert.Equal(-125, slices.Sum(s => s.Dx));
+        Assert.Equal(43, slices.Sum(s => s.Dy));
+        Assert.Equal("w", Assert.Single(slices[7].Keys));
+        Assert.Equal(["w", "space"], slices[27].Keys);
+        Assert.All(slices[54..60], s => Assert.Empty(s.Keys));
+        Assert.Equal("space", Assert.Single(slices[60].Keys));
+        Assert.Equal("space", Assert.Single(slices[68].Keys));
+        Assert.Equal(ActionSlice.Empty, slices[^1]);
+        Assert.Equal(106, SupervisorWorker.Slices(sequence with { Actions = [new("s", 3500)] }).Length);
+    }
+
+    /// <summary>不能用短动作绕开界面、指针、整体时长和单层动作约束。</summary>
+    [Fact]
+    public void BurstRejectsWholeInvalidSequence()
+    {
+        var sequence = new GameStep("burst");
+        foreach (var bad in new GameStep[][] {
+            [], [new("w", 0)], [new("delay", 1), new("v")], [new("v"), new("delay", 1)],
+            [new("d", 2000), new("w", 1500)], [new("look", Dx: 901)], [new("look", Dy: -451)],
+            [new("space"), new("point", Dx: 500, Dy: 500)], [new("v"), new("click")], [new("j")],
+            [new("esc")], [new("f")], [new("LMB")], [new("alt")], [sequence with { Actions = [new("w", 100)] }],
+            [new GameStep("w", 100) { Actions = [new("m")] }], [new("delay", int.MaxValue)] })
+            Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(sequence with { Actions = bad }));
+        Assert.Throws<ArgumentException>(() => SupervisorWorker.Slices(new("f") { Actions = [new("space")] }));
+    }
+
+    /// <summary>从诊断直接请求一次短动作。无论执行、场景过期还是执行取消，都在助手下一次推理前恢复。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task BurstReturnsControlBeforeNextReview(bool changed, bool cancelled)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "", RequestDiagnosis = true, NextObservationSeconds = 0 } };
+        fake.Options.AllowTimedWait = fake.Options.AllowIntervention = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => fake.Calls == 1 && worker.NeedsFrame);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.CancelGate = true;
+            worker.Offer([2], [0], 2);
+            await WaitUntil(() => fake.Calls == 2);
+            var act = fake.LastInput!.Intervene!;
+            await Assert.ThrowsAsync<ArgumentException>(() => act(new("burst") { Actions = [new("w", 100), new("click")] }, fake.LastToken));
+            Assert.False(worker.NeedsStep);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            var pending = act(new("burst") { Actions = [new("look", Dx: 50), new("w", 500)] }, fake.LastToken);
+            Assert.True(worker.WaitRemainingSeconds > 0);
+            await WaitUntil(() => worker.NeedsStep);
+            var batch = worker.TakeStep([changed ? 255 : 0], [], 3);
+            if (changed) Assert.Null(batch);
+            else
+            {
+                Assert.Null(batch!.Pointer);
+                Assert.Equal(23, batch.Actions.Length);
+                Assert.Null(worker.TakeStep([0], [], 4));
+                worker.Commit(new() { ["observation_index"] = 3, ["advisor_step_id"] = batch.Id,
+                    ["action_status"] = cancelled ? "interrupted" : "executed", ["action_completed_at_unix"] = 3.9 });
+            }
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([5], [0], 5, 4.1);
+            var receipt = await pending.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(5, receipt.View.FrameId);
+            Assert.Equal(changed || cancelled ? (int?)null : 4, receipt.Executed);
+            Assert.Equal(changed || cancelled, receipt.Rejected is not null);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            Assert.False(worker.NeedsStep);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>同名步骤跨局或任务切换时，不得借用另一次运行的落点。</summary>
+    [Fact]
+    public void RecallTransitionUsesTheEarlierTaskAndOriginalFrames()
+    {
+        var entry = new ProgressNote("", "", "", "", "", "", "progress", 0, 20, "first",
+            new("Gate", "visible"), FocusUpdate: new("advance", "River", "Gate", "", "", "first", 20));
+        var last = entry with { FrameId = 35, TaskUpdate = null, FocusUpdate = null };
+        var next = last with { FrameId = 40, TaskUpdate = new("Bridge", "new"),
+            InputFrames = new Dictionary<string, int> { ["LMB"] = 37 } };
+        var prior = SupervisorWorker.PriorTransition([entry, last, next, entry with { Run = "second" }], "Gate", "River");
+        Assert.Equal(new EarlierTransition("first", "Gate", 20, 35, 40, "Bridge", 3, next.InputFrames), prior);
+        Assert.Null(SupervisorWorker.PriorTransition([entry, next with { Run = "second" }], "Gate", "River"));
+        Assert.Null(SupervisorWorker.PriorTransition([entry, next], "Gate", "Desert"));
+        Assert.Null(SupervisorWorker.PriorTransition([entry, next with { TaskUpdate = new("", "lost") }], "Gate", "River"));
+    }
+
+    /// <summary>先有受阻观察再授权。一次性消费，场景变化拒绝，未执行时不能提前回传成功。</summary>
+    [Theory]
+    [InlineData(false, "drag")]
+    [InlineData(false, "right_drag")]
+    [InlineData(true, "drag")]
+    public async Task InterventionRequiresPauseAndActualExecution(bool changed, string drag)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "", RequestDiagnosis = true, NextObservationSeconds = 0,
+            Board = [new("tower", "red", 1)] } };
+        fake.Options.AllowTimedWait = fake.Options.AllowIntervention = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [0], 1);
+            await WaitUntil(() => fake.Calls == 1 && worker.NeedsFrame);
+            Assert.Null(fake.LastInput!.Intervene);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.CancelGate = true;
+            worker.Offer([2], [0], 2);
+            await WaitUntil(() => fake.Calls == 2);
+            Assert.Equal("red", Assert.Single(fake.LastInput!.Board!).Observed);
+            var act = fake.LastInput.Intervene!;
+            var early = act(new("f"), fake.LastToken);
+            Assert.Equal(300, worker.WaitRemainingSeconds);
+            Assert.False(worker.NeedsStep);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [0], 3);
+            Assert.Null((await early).Executed);
+            var result = act(new("f"), fake.LastToken);
+            Assert.True(worker.NeedsStep);
+            var batch = worker.TakeStep([changed ? 255 : 0], [], 3);
+            Assert.Null(worker.TakeStep([0], [], 4));
+            if (!changed)
+            {
+                Assert.True(worker.StepActive(batch!.Id));
+                worker.Commit(new() { ["observation_index"] = 3, ["action_status"] = "executed" });
+                Assert.False(result.IsCompleted);
+                worker.Commit(new() { ["observation_index"] = 3, ["advisor_step_id"] = batch.Id,
+                    ["action_status"] = "executed", ["action_completed_at_unix"] = 3.9 });
+                Assert.False(worker.StepActive(batch.Id));
+            }
+            else Assert.Null(batch);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([5], [0], 5, 4.1);
+            var receipt = await result.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(5, receipt.View.FrameId);
+            Assert.Equal(changed ? (int?)null : 4, receipt.Executed);
+            if (!changed)
+            {
+                async Task<StepReceipt> Act(GameStep command, int observation, bool queued)
+                {
+                    var pending = act(command, fake.LastToken);
+                    Assert.Equal(queued, worker.NeedsStep);
+                    if (queued)
+                    {
+                        var requested = worker.TakeStep([0], [], observation);
+                        Assert.Equal(command.Op, requested!.Pointer!.Op);
+                        Assert.Equal(450, requested.Pointer.Dx);
+                        Assert.Equal(command.Op is "click" or "drag", requested.Actions[0].Keys.Contains("LMB"));
+                        Assert.Equal(command.Op == "right_drag", requested.Actions[0].Keys.Contains("RMB"));
+                        worker.Commit(new() { ["observation_index"] = observation, ["advisor_step_id"] = requested.Id,
+                            ["action_status"] = "executed", ["action_completed_at_unix"] = observation + .1 });
+                    }
+                    await WaitUntil(() => worker.NeedsFrame);
+                    worker.Offer([5], [0], observation + 2, observation + 1.2);
+                    return await pending.WaitAsync(TimeSpan.FromSeconds(2));
+                }
+                Assert.Null((await Act(new("click"), 5, false)).Executed);
+                Assert.NotNull((await Act(new("point", Dx: 450, Dy: 210), 7, true)).Executed);
+                Assert.NotNull((await Act(new("click"), 9, true)).Executed);
+                Assert.Null((await Act(new("click"), 11, false)).Executed);
+                Assert.Null((await Act(new(drag, Dx: 800, Dy: 400), 13, false)).Executed);
+                Assert.NotNull((await Act(new("point", Dx: 450, Dy: 210), 15, true)).Executed);
+                Assert.NotNull((await Act(new(drag, Dx: 800, Dy: 400), 17, true)).Executed);
+                // 加载结束的像素变化保留本轮核验，但旧帧上的下一步必须作废。
+                worker.Offer(new byte[60], [230], 20);
+                Assert.False(fake.LastToken.IsCancellationRequested);
+                var stale = act(new("t"), fake.LastToken);
+                Assert.Null(worker.TakeStep([0], [], 20));
+                await WaitUntil(() => worker.NeedsFrame);
+                worker.Offer([5], [230], 22);
+                Assert.Null((await stale).Executed);
+            }
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+        }
+    }
+
+    /// <summary>先等本次松键实发，再取新图诊断。仅交接时恢复输入，此后核验仍可申请下一次暂停。</summary>
+    [Theory]
+    [InlineData("advice")]
+    [InlineData("recovered")]
+    [InlineData("expired")]
+    [InlineData("error")]
+    [InlineData("stop")]
+    public async Task PausedDiagnosisStartsAfterReleaseAndEndsAtHandoff(string mode)
+    {
+        var request = Stuck with { Hint = "", RequestDiagnosis = true, PauseForDiagnosis = true, NextObservationSeconds = 0 };
+        var fake = new Replay { Answer = request, Now = 10, CancelGate = true };
+        fake.Options.AllowTimedWait = true;
+        fake.Options.AllowIntervention = false;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [1], 1);
+            await WaitUntil(() => worker.WaitRemainingSeconds > 0);
+            Assert.False(worker.NeedsFrame);
+            if (mode == "stop") return;
+            // 旧的等待、普通动作和中断帧都不能把诊断提前到松键之前。
+            void Commit(int index, string status, string action, double at, bool retained = false) => worker.Commit(new()
+            {
+                ["observation_index"] = index, ["inference_status"] = status, ["action_status"] = action,
+                ["action_retained_keys"] = retained ? new System.Text.Json.Nodes.JsonArray("w") : new System.Text.Json.Nodes.JsonArray(),
+                ["inference_finished_monotonic"] = at, ["action_completed_at_unix"] = at + 0.3,
+            });
+            Commit(1, "advisor_wait", "executed", 9.8);
+            Commit(2, "ok", "executed", 10.2);
+            Commit(3, "advisor_wait", "interrupted", 10.6);
+            Commit(4, "advisor_wait", "executed", 10.8, retained: true);
+            Assert.False(worker.NeedsFrame);
+            Assert.Equal(1, fake.Calls);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            fake.Answer = Stuck with { Hint = mode == "advice" ? Stuck.Hint : "", NextObservationSeconds = 0 };
+            Commit(5, "advisor_wait", "executed", 11);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([7], [10], 7, 11.2);
+            await WaitUntil(() => worker.NeedsFrame);
+            fake.Now = 12;
+            worker.Offer([8], [190], 8);
+            await WaitUntil(() => fake.Calls == 2);
+            Assert.Equal(AdvisorPhase.Diagnose, fake.LastInput!.Phase);
+            Assert.True(fake.LastInput.DiagnosisPaused);
+            Assert.Equal(8, fake.LastInput.FrameId);
+            Assert.Equal(1, fake.LastInput.ReportedStall?.FrameId);
+            Assert.Null(fake.LastInput.Intervene);
+            Assert.Equal(298, worker.WaitRemainingSeconds);
+            if (mode == "expired")
+            {
+                fake.Now = 56;
+                Assert.Equal(254, worker.WaitRemainingSeconds);
+                fake.Now = 309;
+                Assert.Equal(1, worker.WaitRemainingSeconds);
+                fake.Now = 310;
+                Assert.Equal(0, worker.WaitRemainingSeconds);
+            }
+            if (mode == "error") fake.Gate.SetException(new InvalidOperationException("offline"));
+            else fake.Gate.SetResult();
+            await WaitUntil(() => worker.NeedsFrame);
+            if (mode != "advice")
+            {
+                Assert.Equal(0, worker.WaitRemainingSeconds);
+                return;
+            }
+            Assert.True(worker.WaitRemainingSeconds > 0);
+            var hint = worker.Offer([9], [190], 9);
+            Assert.Equal(Stuck.Hint, hint!.Text);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            worker.Acknowledge(hint);
+            await WaitUntil(() => worker.NeedsFrame);
+            fake.Answer = request with { Outcome = "failed" };
+            worker.Offer([10], [190], 10);
+            await WaitUntil(() => worker.WaitRemainingSeconds > 0);
+            Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
+            Assert.False(fake.LastInput.DiagnosisPaused);
+            Assert.Equal(9, fake.LastInput.LastDelivery!.FrameId);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+        }
+    }
+
+    /// <summary>停步必须由助手显式选择，且需要本局允许等待和交接。</summary>
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public async Task LiveDiagnosisDoesNotPause(bool enabled, bool append, bool requested)
+    {
+        var fake = new Replay { Answer = Stuck with { Hint = "", RequestDiagnosis = true, PauseForDiagnosis = requested } };
+        fake.Options.AllowTimedWait = enabled;
+        var worker = new SupervisorWorker(fake.Context(append), fake.Options);
+        try
+        {
+            worker.Offer([1], [1], 1);
+            await WaitUntil(() => fake.Calls == 1 && worker.NeedsFrame);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            worker.Offer([2], [1], 2);
+            await WaitUntil(() => fake.Calls == 2);
+            Assert.Equal(AdvisorPhase.Diagnose, fake.LastInput!.Phase);
+            Assert.False(fake.LastInput.DiagnosisPaused);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>同一房间反复尝试门把手。</summary>
     private static readonly Assessment Stuck = new("blocked", "Find the exit", "Same locked door",
         "Check the hall", "Try the other door", "Outside", "unknown");
@@ -396,6 +807,34 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>变更前置说明后保留同一步的物体和历史，实际换任务才清空两者。</summary>
+    [Fact]
+    public async Task BoardFollowsTheTrackedTaskAcrossPrerequisiteEdits()
+    {
+        var fake = new Replay();
+        var entry = new SceneObject("@1.1", "low", 1);
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            for (var i = 1; i <= 4; ++i)
+            {
+                fake.Answer = Stuck with { Hint = "", NextObservationSeconds = 0, State = "progress",
+                    TaskUpdate = new(i < 3 ? "Gate" : "Forest", "Journal", i == 1 ? "A" : "B"),
+                    Board = i == 1 ? [entry] : null, BoardEdits = i == 1 ? [new(1, "update", entry)] : null };
+                await WaitUntil(() => worker.NeedsFrame);
+                Assert.Null(worker.Offer([(byte)i], [1], i));
+                await WaitUntil(() => Volatile.Read(ref fake.Saves) == i);
+                Assert.Equal(i is 2 or 3 ? entry : null, fake.LastInput!.Board?.SingleOrDefault());
+                Assert.Equal(i is 2 or 3 ? entry : null, fake.LastInput.BoardHistory?.SingleOrDefault()?.Item);
+            }
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>同一步检索跨观察可见，换任务后清空，不会自行调用检索或发出建议。</summary>
     [Fact]
     public async Task SearchHistoryFollowsCurrentStep()
@@ -664,6 +1103,72 @@ public sealed class SupervisorTests
             Assert.Equal(AdvisorPhase.Watch, fake.LastInput!.Phase);
             Assert.Null(fake.LastInput.ReportedStall);
             Assert.Equal(1, worker.Status.Delivered);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>原步骤完成、切换追踪、结束前置均与任务线的完成分开记录，终止后不能恢复更早的任务线。</summary>
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("abandon_wrong_identity")]
+    public void FocusSurvivesOrdinaryStepsUntilExplicitlyClosed(string action)
+    {
+        var focus = new TaskFocus("start", "Lighthouse", "Find boat", "Beacon lit", "Log", "old", 5);
+        var notes = new List<ProgressNote>();
+        SupervisorWorker.Remember(notes, Stuck with { FocusUpdate = focus }, "watching", 1, 5, "old");
+        SupervisorWorker.Remember(notes, Stuck with { TaskUpdate = new("Other boat", "Selected") },
+            "complete", 2, 10, "old");
+        Assert.Equal(focus, SupervisorWorker.ActiveTask(notes));
+        var next = focus with { Action = "advance", Checkpoint = "Climb", Run = "new", FrameId = 15 };
+        SupervisorWorker.Remember(notes, Stuck with { FocusUpdate = next }, "progress", 3, 15, "new");
+        Assert.Equal(next, SupervisorWorker.ActiveTask(notes));
+        SupervisorWorker.Remember(notes, Stuck with { FocusUpdate = next with { Action = action } },
+            "watching", 4, 16, "new");
+        Assert.Null(SupervisorWorker.ActiveTask(notes));
+        var view = new SessionHistory().Snapshot(notes, 18);
+        Assert.Equal([4, 3, 2, 1], view.Read(new("task_changes", 10)).Observations!.Select(o => o.Id));
+        Assert.Equal([4, 3, 1], view.Read(new("observations", 10, Find: "Lighthouse")).Observations!.Select(o => o.Id));
+    }
+
+    /// <summary>核验阶段发现追踪已变且恢复建议失败，仍使用上局的原任务和本次回执复诊。</summary>
+    [Fact]
+    public async Task WrongTrackerDoesNotSuppressRequestedDiagnosis()
+    {
+        var focus = new TaskFocus("start", "Lighthouse", "Find boat", "Beacon lit", "Log", "prior", 11);
+        var fake = new Replay
+        {
+            Saved = [new("", "", "", "", "", "", "progress", Run: "prior", FocusUpdate: focus)],
+            Answer = Stuck with { TurnId = "restore", NextObservationSeconds = 0 },
+        };
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        try
+        {
+            worker.Offer([1], [2], 1);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) == 1);
+            Assert.Equal(focus, fake.LastInput!.ActiveTask);
+            var sent = worker.Offer([2], [2], 2);
+            Assert.NotNull(sent);
+            fake.Answer = Stuck with { Hint = "", Outcome = "failed", RequestDiagnosis = true,
+                TaskUpdate = new("Deliver meal", "New tracker"), Evidence = "Wrong destination" };
+            worker.Acknowledge(sent);
+            await WaitUntil(() => worker.NeedsFrame);
+            worker.Offer([3], [2], 3);
+            await WaitUntil(() => fake.Calls == 2 && worker.NeedsFrame);
+            Assert.Equal(AdvisorPhase.Verify, fake.LastInput!.Phase);
+            fake.Answer = Stuck with { Hint = "" };
+            worker.Offer([4], [2], 4);
+            await WaitUntil(() => Volatile.Read(ref fake.Saves) >= 5);
+            var input = fake.LastInput!;
+            Assert.Equal(AdvisorPhase.Diagnose, input.Phase);
+            Assert.Equal("Wrong destination", input.ReportedStall?.Evidence);
+            Assert.Equal(focus, input.ActiveTask);
+            Assert.Equal("Deliver meal", input.TrackedTask);
+            Assert.Equal("restore", input.LastFailedAttempt?.TurnId);
+            Assert.Equal("delivered", input.LastHandoff?.Status);
         }
         finally
         {

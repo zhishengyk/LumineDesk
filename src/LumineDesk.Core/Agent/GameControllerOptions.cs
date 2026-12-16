@@ -1,3 +1,4 @@
+using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Protocol;
 
 namespace LumineDesk.Core.Agent;
@@ -7,6 +8,9 @@ namespace LumineDesk.Core.Agent;
 /// </summary>
 public sealed record GameControllerOptions
 {
+    /// <summary>启用后所有自动输入在按下鼠标前统一检查这些客户区矩形。</summary>
+    public IReadOnlyList<ClickRegion> BlockedClickRegions { get; init; } = [];
+
     /// <summary>单个动作切片时长（秒），原版 1/30。</summary>
     public double ActionDurationSeconds { get; init; } = ActionTiming.SliceSeconds;
 

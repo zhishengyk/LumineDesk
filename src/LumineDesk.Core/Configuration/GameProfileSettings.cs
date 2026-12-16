@@ -25,4 +25,21 @@ public sealed class GameProfileSettings
 
     /// <summary>按键语义表（协议按键名 → continuous / pulse / …）。</summary>
     public Dictionary<string, string>? ActionProfile { get; set; }
+
+    /// <summary>模型与助手共用的禁止点击区域。未配置时不读取指针位置。</summary>
+    public List<ClickRegion>? BlockedClickRegions { get; set; }
+}
+
+/// <summary>客户区千分比矩形，左上包含、右下不包含。</summary>
+/// <param name="Left">左边界。</param>
+/// <param name="Top">上边界。</param>
+/// <param name="Right">右边界。</param>
+/// <param name="Bottom">下边界。</param>
+public sealed record ClickRegion(int Left, int Top, int Right, int Bottom)
+{
+    /// <summary>无效的边界必须在会话开始前报错，不能静默跳过。</summary>
+    public bool IsValid() => Left >= 0 && Top >= 0 && Right <= 1000 && Bottom <= 1000 && Left < Right && Top < Bottom;
+
+    /// <summary>检查实际指针位置是否落在此区域。</summary>
+    public bool Contains(int x, int y) => x >= Left && x < Right && y >= Top && y < Bottom;
 }

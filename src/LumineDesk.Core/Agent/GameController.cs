@@ -93,6 +93,14 @@ public sealed partial class GameController : IDisposable
     /// <summary>开启或解除鼠标范围限制。</summary>
     public void SetCursorClip(bool enabled) => _window.SetCursorClip(enabled);
 
+    /// <summary>仍在原游戏且无人接管时，才可定位或确认游戏内的可见指针。</summary>
+    internal bool TryPoint(int x, int y, bool verifyOnly)
+    {
+        CheckStop();
+        AssertGameFocus();
+        return _window.TryPoint(x, y, verifyOnly);
+    }
+
     /// <summary>松开所有输入，解除鼠标范围限制（原版 <c>close</c>）。</summary>
     public void Dispose()
     {

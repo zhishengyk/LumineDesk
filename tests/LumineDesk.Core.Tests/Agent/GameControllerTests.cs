@@ -1,4 +1,5 @@
 using LumineDesk.Core.Agent;
+using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
 using LumineDesk.Core.Protocol;
 using LumineDesk.Core.Telemetry;
@@ -10,6 +11,61 @@ namespace LumineDesk.Core.Tests.Agent;
 /// <summary>游戏控制器：输入执行、焦点处理与取帧。</summary>
 public class GameControllerTests
 {
+    /// <summary>覆盖背包、商店、购回、修理行、游戏中央、边缘及无从核对的指针。</summary>
+    [Theory]
+    [InlineData(982, 648, false)]
+    [InlineData(673, 930, false)]
+    [InlineData(108, 357, false)]
+    [InlineData(125, 470, false)]
+    [InlineData(35, 470, true)]
+    [InlineData(500, 500, true)]
+    [InlineData(649, 450, true)]
+    [InlineData(650, 450, false)]
+    [InlineData(-1, -1, false)]
+    public void ClickGuard_FiltersOnlyNewMousePresses(int x, int y, bool permit)
+    {
+        using var env = new TestEnvironment(new() { ActionDurationSeconds = 0,
+            BlockedClickRegions = [new(650, 450, 1000, 1000), new(0, 145, 194, 445), new(109, 445, 194, 501)] });
+        env.Window.Pointer = x < 0 ? null : (x, y);
+        env.Game.Step([new ActionSlice(0, 0, 0, ["RMB", "LMB", "w"])]);
+        Assert.Equal(permit, env.Input.Events.Contains("down:RMB"));
+        Assert.Equal(permit, env.Input.Events.Contains("down:LMB"));
+        Assert.Contains("down:w", env.Input.Events);
+        Assert.Empty(env.Game.ActiveKeys);
+    }
+
+    /// <summary>跨批次移出后不补按，原手势结束才重新许可；已按下时移入仍能正常松开。</summary>
+    [Fact]
+    public void ClickGuard_LatchesDeniedButtonUntilRelease()
+    {
+        using var env = new TestEnvironment(new() { ActionDurationSeconds = 0, BlockedClickRegions = [new(650, 450, 1000, 1000)] });
+        var down = new ActionSlice(0, 0, 0, ["RMB"]);
+        env.Window.Pointer = (750, 600);
+        env.Game.Step([down], () => true);
+        env.Window.Pointer = (400, 400);
+        env.Game.Step([down, ActionSlice.Empty]);
+        Assert.Empty(env.Input.Events);
+        env.Game.Step([down], () => true);
+        env.Window.Pointer = (990, 620);
+        env.Game.Step([ActionSlice.Empty]);
+        Assert.Equal(["down:RMB", "up:RMB"], env.Input.Events);
+    }
+
+    /// <summary>保护仅随当前游戏配置生效，坐标错误不能静默放行。</summary>
+    [Fact]
+    public void ClickGuard_ValidatesAndIsolatesProfiles()
+    {
+        var settings = new AppSettings();
+        var profile = settings.Games["world_of_warcraft_cn"];
+        profile.BlockedClickRegions = [new(0, 0, 1000, 1000)];
+        var resolved = GameConfigResolver.Resolve(settings, "world_of_warcraft_cn");
+        profile.BlockedClickRegions.Clear();
+        Assert.Single(resolved.BlockedClickRegions);
+        Assert.Empty(GameConfigResolver.Resolve(settings, "genshin_impact_cn").BlockedClickRegions);
+        profile.BlockedClickRegions.Add(new(10, 20, 10, 1000));
+        Assert.Throws<ArgumentException>(() => GameConfigResolver.Resolve(settings, "world_of_warcraft_cn"));
+    }
+
     /// <summary>源帧龄包含发布前延迟，但原版陈旧帧判断与发布时刻元数据不变。</summary>
     [Fact]
     public void Observe_ReportsSourceAgeWithoutChangingPublishAge()
@@ -37,6 +93,20 @@ public class GameControllerTests
         Assert.Equal(
             ["down:w", "move:3,-4", "down:space", "wheel:1", "up:w", "up:space"],
             env.Input.Events);
+        Assert.Empty(env.Game.ActiveKeys);
+    }
+
+    /// <summary>动作中途撤回授权立即松开按键，后续切片和交接都不得执行。</summary>
+    [Fact]
+    public void Step_RevokedInputReleasesWithoutCompletingOrHandingOff()
+    {
+        using var env = new TestEnvironment();
+        var executed = 0;
+        env.Game.Step([new(0, 0, 0, ["w"]), new(0, 0, 0, ["space"])],
+            keepInputs: () => throw new InvalidOperationException(), onSlice: _ => executed++,
+            onBatchComplete: () => throw new InvalidOperationException(), continueInput: () => executed == 0);
+        Assert.Equal(1, executed);
+        Assert.Equal(["down:w", "up:w"], env.Input.Events);
         Assert.Empty(env.Game.ActiveKeys);
     }
 

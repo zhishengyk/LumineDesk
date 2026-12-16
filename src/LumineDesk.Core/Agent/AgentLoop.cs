@@ -165,6 +165,11 @@ public sealed class AgentLoop
                 }
             }
 
+            if (record.GetBool("advisor_step_cancelled"))
+            {
+                record["action_status"] = "interrupted";
+                return;
+            }
             record["action_status"] = "executed";
             record["action_completed_at_unix"] = activeTiming["action_finished_at_unix"]?.DeepClone();
             record["action_completed_elapsed_ms"] = record["action_finished_elapsed_ms"]?.DeepClone();
@@ -181,7 +186,7 @@ public sealed class AgentLoop
                 record.Merge(metadata);
             }
 
-            if (record.GetString("inference_status") == "advisor_wait")
+            if (record.GetString("inference_status") is "advisor_wait" or "advisor_step")
             {
                 requests--;
             }
@@ -398,8 +403,21 @@ public sealed class AgentLoop
                     var successor = pending;
                     var nextRequestedAt = latency is null ? 0.0 : requestedAt;
                     var predictedLatency = latency?.Seconds ?? 0.0;
+                    var stepId = activeRecord.GetString("advisor_step_id");
+                    var pointX = activeRecord.GetInt("advisor_point_x");
+                    var pointY = activeRecord.GetInt("advisor_point_y");
+                    var verifyPoint = activeRecord.GetString("advisor_pointer_op") is "click" or "drag" or "right_drag";
                     executing = actionWorker.Submit(() =>
-                        ExecuteBatch(next.Action, timing, successor, continuity, nextRequestedAt, predictedLatency));
+                    {
+                        if (stepId is not null && (!_inference.StepActive(stepId) ||
+                            pointX is int x && pointY is int y && !_game.TryPoint(x, y, verifyPoint)))
+                        {
+                            timing["advisor_step_cancelled"] = true;
+                            _game.ExecuteNoOp();
+                            return;
+                        }
+                        ExecuteBatch(next.Action, timing, successor, stepId is null ? continuity : null, nextRequestedAt, predictedLatency, stepId);
+                    });
                     activeRecord["action_status"] = "executing";
                     _monitor.OnActionStarted(activeRecord.GetInt("observation_index")!.Value, next.Action);
                 }
@@ -515,7 +533,7 @@ public sealed class AgentLoop
     /// <param name="nextRequestedAt">下一批请求的发出时刻。</param>
     /// <param name="predictedLatency">预测的推理延迟（秒）。</param>
     private void ExecuteBatch(IReadOnlyList<ActionSlice> action, JsonObject timing, PendingInference? nextResponse,
-        ActionContinuity? continuity, double nextRequestedAt, double predictedLatency)
+        ActionContinuity? continuity, double nextRequestedAt, double predictedLatency, string? stepId)
     {
         bool SuccessorReady()
         {
@@ -603,7 +621,41 @@ public sealed class AgentLoop
         timing["action_target_duration_ms"] = action.Count * _game.ActionDuration * 1000;
         try
         {
-            _game.Step(action, handoff, onSlice, BatchCompleted);
+            // 逐片复核助手权限。取消只结束本批，主动停止和焦点检查仍走原路径。
+            Func<bool>? continueInput = null;
+            if (stepId is not null)
+            {
+                var completed = 0;
+                onSlice = _ => completed++;
+                continueInput = () =>
+                {
+                    if (_inference.StepActive(stepId)) return true;
+                    timing["advisor_step_cancelled"] = true;
+                    timing["advisor_executed_slices"] = completed;
+                    return false;
+                };
+            }
+            // 保留原始输出，只有拦截发生时才为回执补充实际切片。助手的指针步骤不能虚报成功。
+            if (_game.HasClickGuard)
+            {
+                var report = onSlice;
+                var index = 0;
+                ActionSlice[]? filtered = null;
+                onSlice = actual =>
+                {
+                    if (!ReferenceEquals(action[index], actual))
+                    {
+                        filtered ??= action.ToArray();
+                        filtered[index] = actual;
+                        if (stepId is not null) timing["advisor_step_cancelled"] = true;
+                    }
+                    index++;
+                    report?.Invoke(actual);
+                };
+                _game.Step(action, handoff, onSlice, BatchCompleted, continueInput);
+                if (filtered is not null) timing["click_guard_frames"] = ActionSlice.ToJson(filtered[..index]);
+            }
+            else _game.Step(action, handoff, onSlice, BatchCompleted, continueInput);
             // Step 已在 finally 中执行保留或释放。只记录仍按住的模型键，不改变交接行为。
             var retained = new JsonArray();
             foreach (var key in _game.ActiveKeys) retained.Add(key);

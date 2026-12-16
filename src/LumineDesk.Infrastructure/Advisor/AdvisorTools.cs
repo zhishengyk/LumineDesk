@@ -8,12 +8,24 @@ namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>一次观察持有一套授权接口，搜索结果编号只在该轮内有效。</summary>
 internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorInput input, AdvisorTrace? trace = null,
-    GuideLibrary? library = null, IGuideImageEncoder? guideEncoder = null, IFrameArchive? archive = null)
+    GuideLibrary? library = null, IGuideImageEncoder? guideEncoder = null, IFrameArchive? archive = null,
+    SkillLibrary? skills = null)
 {
     /// <summary>从查询贯穿到推理回执的单轮编号。</summary>
     private readonly string _turn = Guid.NewGuid().ToString("N");
     /// <summary>最近交给模型的观察编号。</summary>
     private int _frame = input.FrameId;
+
+    /// <summary>仅从当前快照和已授权的同目标局生成检索范围，模型参数不能扩大它。</summary>
+    internal object? SpatialScope => settings.SpatialMemory && _frame > 0 &&
+        Guid.TryParseExact(input.History?.Index.Run, "N", out var run) && run != Guid.Empty
+        ? new { run = run.ToString("N"), frameId = _frame,
+            runs = input.GuideRuns?.Where(id => id != Guid.Empty).Select(id => id.ToString("N")).ToArray() ?? [] }
+        : null;
+    /// <summary>上一条已交给助手的暂停实拍。只引用已附图的编号，不缓存额外的 JPEG。</summary>
+    private int? _heldReference = input.WaitRemainingSeconds > 0 && input.FrameId > 0 ? input.FrameId : null;
+    /// <summary>同批工具显式取图的剩余暂停期，用单调时钟扣除后续搜索时间。</summary>
+    private (long Started, double Seconds) _sampleHold;
     /// <summary>本轮开始时的游标，多次刷新后仍呈现一闪而过的提示。</summary>
     private readonly int _seen = input.History?.Index.Decisions.Count ?? 0;
     /// <summary>本轮最近一次实际发出的查询，检索刷新画面后同样生效。</summary>
@@ -249,9 +261,12 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         "parameters":{"type":"object","properties":{},"additionalProperties":false}}}
         """)!;
 
-    /// <summary>仅在本轮具备权限和能力时公开取图等待，调用分发也核实同一条件。</summary>
-    private bool CanInspect => input.Phase != AdvisorPhase.Watch && settings.Enabled && settings.AllowTimedWait && input.CanAppend &&
+    /// <summary>输入暂停和手动按键分别授权，只有支持暂停并刷新现场的实时会话可申请。</summary>
+    private bool CanHold => settings.Enabled && settings.AllowTimedWait && input.CanAppend &&
         input.Refresh is not null && input.RefreshWithHold is not null;
+
+    /// <summary>巡查只能申请在下一次独立诊断前停下，不能直接占用输入。</summary>
+    private bool CanInspect => input.Phase != AdvisorPhase.Watch && CanHold;
 
     /// <summary>允许助手在瞬时界面上暂时释放输入。不改变普通刷新或检索时的自动刷新。</summary>
     private JsonNode RefreshOptions()
@@ -284,8 +299,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
           "stepMemory":{"type":"string","description":"Replace your brief record of completed items, verified landmarks and failed attempts for this step. Omit to keep, empty to clear. Only message goes to Lumine."},
           "sessionMemory":{"type":"string","description":"Replace your brief notes on verified landmarks and results useful across steps this run. Omit to keep, empty to clear."},
           "goalChange":{"type":"string","description":"Visible change toward the goal for progress or completion."},
-          "taskUpdate":{"type":"object","description":"Only for confirmed changes to the tracked task. Omit to keep it.",
-            "properties":{"stepText":{"type":"string","description":"Copy the tracker or journal step verbatim. Exclude the user goal, notifications, distance and changing counts. Empty to clear on completion."},
+          "taskUpdate":{"type":"object","description":"Actual tracker changes only. A highlighted item or an offer to start tracking is not confirmation. Independent of activeTask.",
+            "properties":{"stepText":{"type":"string","description":"Copy the tracked step verbatim. Exclude the user goal, notifications, distance and changing counts. Empty to clear a finished step."},
             "prerequisite":{"type":"string","description":"Separate blocking requirement and its current step. Empty when resolved."},
             "reason":{"type":"string","description":"Visible evidence linking the change to the user's goal."}},
             "required":["stepText","reason"],"additionalProperties":false},
@@ -347,12 +362,22 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         if (_history is not null) yield return HistoryTools.Schema;
         if (archive is not null && _history is not null && input.GuideRuns is { Count: > 0 }) yield return ArchiveSchema;
         if (Continuous) yield return ReadContext;
+        if (Continuous && (input.Board is { Length: > 0 } || input.BoardHistory is { Count: > 0 } || CanStep))
+            yield return ReadBoardSchema;
         if (input.Refresh is not null) yield return RefreshOptions();
         if (Observing)
         {
             yield return CycleObservation();
             yield break;
         }
+        if (CanStep)
+        {
+            var burst = BurstSchema.DeepClone();
+            AddSceneFields(burst);
+            yield return burst;
+            yield return StepSchema;
+        }
+        if (AvailableSkills.Length > 0) yield return SkillSchema;
         if (input.WorkingNotes is not null) yield return NoteOptions();
         if (ExperienceCount is not null)
             foreach (var tool in MemorySchemas) yield return tool;
@@ -431,6 +456,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             }
         }
         Log("start", new { phase = input.Phase.ToString(), input.TrackedTask, input.Prerequisite,
+            activeTask = input.ActiveTask?.Name, focusFrame = input.ActiveTask?.FrameId,
             pendingGoalFrame = input.PendingGoal?.SourceFrameId, prefetch = input.Prefetch?.Select(TraceRead), provider = CanSearch ? settings.Provider.ToString() : null,
             historyFrames = input.History?.Index.Frames.Count,
             decisions = input.NewDecisions?.Select(d => d.Id), lastDelivery = input.LastDelivery?.TurnId,
@@ -442,8 +468,10 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             comparisonFrame = execution?.DeliveryFrame?.Id ?? previous?.Id ?? input.History?.Comparison?.Earlier.Id,
             comparisonSeconds = (execution?.DeliveryFrame ?? previous) is { } start ? input.At - start.At : input.History?.Comparison?.ElapsedSeconds,
             lastStepSearch = CanSearch ? input.LastStepSearch : null, libraryStatus = IsLibrary ? Catalog.Status : null,
+            skillNames = AvailableSkills.Length > 0 ? AvailableSkills.Select(s => s.Name) : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
             hasStepMemory = input.StepMemory is not null, hasSessionMemory = input.SessionMemory is not null,
+            boardCount = input.Board?.Length, canStep = CanStep, input.Resuming, input.DiagnosisPaused,
             experienceCount = ExperienceCount,
             input.StepDeliveries, input.InputReview, stepPassages = StepPassages?.Length ?? 0,
             hasUnverifiedStep = IsCommunity && CanSearch && input.UnverifiedStep is not null &&
@@ -493,8 +521,12 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         if (state is "progress" or "complete" && goalChange is null) state = "unknown";
         var outcome = (!Continuous || input.Phase == AdvisorPhase.Verify) && PendingDelivery && !string.IsNullOrWhiteSpace(value.Evidence) &&
             value.Outcome is "success" or "failed" ? value.Outcome : "unknown";
-        var diagnose = Observing && state == "blocked" && !string.IsNullOrWhiteSpace(value.Evidence) &&
+        var continueHelp = observe && !send && CanContinue && outcome == "success" && state != "complete" &&
+            data["continueHelp"] is JsonValue requested && requested.TryGetValue<bool>(out var follow) && follow;
+        var diagnose = continueHelp || Observing && state == "blocked" && !string.IsNullOrWhiteSpace(value.Evidence) &&
             (input.Phase == AdvisorPhase.Watch || outcome == "failed");
+        var pauseForDiagnosis = diagnose && observe && !send && CanHold &&
+            data["pauseForDiagnosis"] is JsonValue pause && pause.TryGetValue<bool>(out var hold) && hold;
         var after = value.NextObservationSeconds ?? (input.Phase == AdvisorPhase.Watch && !diagnose ? WatchSeconds : (double?)null);
         InputReviewRequest? reviewOnInput = null;
         if (!Observing && (send || observe) && input.CanAppend && settings.Enabled && settings.AllowTimedWait &&
@@ -515,17 +547,21 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             !string.IsNullOrWhiteSpace(change.Reason) ? new TaskUpdate(step, change.Reason, change.Prerequisite) : null;
         var adopted = value.SourceIds?.Where(id => id > 0 && id <= _sources.Count).Distinct().ToArray();
         var citations = adopted?.Select(id => Check(id, value.SourceEvidence)).ToArray();
-        var goalUpdate = send || observe ? ReadGoalUpdate(data, value.Evidence) : null;
+        var goalUpdate = send ? ReadGoalUpdate(data, value.Evidence) : observe ? ReadObservedGoal(data, value.Evidence) : null;
+        var focusUpdate = observe && !send ? ReadFocusUpdate(data, update) : null;
+        if (Continuous && (observe || send)) UpdateBoard(data);
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
             taskUpdate = update, sourceIds = adopted, citations, value.Expected, nextObservationSeconds = after,
-            phase = input.Phase.ToString(), requestDiagnosis = diagnose,
-            goalChange, goalUpdate, reviewHoldSeconds, reviewOnInput });
+            phase = input.Phase.ToString(), requestDiagnosis = diagnose, continueHelp, pauseForDiagnosis,
+            goalChange, goalUpdate, focusUpdate, reviewHoldSeconds, reviewOnInput });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, after,
             update, _turn, citations, GuideReference: _reference, GoalChange: goalChange, ReviewHoldSeconds: reviewHoldSeconds,
             Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory, SessionMemory: value.SessionMemory,
-            ReviewOnInput: reviewOnInput, RequestDiagnosis: diagnose, GoalUpdate: goalUpdate);
+            ReviewOnInput: reviewOnInput, RequestDiagnosis: diagnose, GoalUpdate: goalUpdate, FocusUpdate: focusUpdate,
+            Board: _boardChanges, PauseForDiagnosis: pauseForDiagnosis,
+            BoardEdits: _boardEdits.Count > 0 ? _boardEdits.ToArray() : null);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -584,7 +620,16 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             try
             {
                 var args = JsonNode.Parse(call.function.arguments) as JsonObject ?? throw new JsonException();
-                if (call.function.name == "wait_in_game")
+                if (call.function.name is "game_step" or "game_burst")
+                {
+                    if (requests.Length != 1) content = "No action. Call one input tool alone, then inspect the returned view.";
+                    else
+                    {
+                        content = await StepAsync(args, images, call.function.name == "game_burst", token).ConfigureAwait(false);
+                        reviewedContent = images.Count;
+                    }
+                }
+                else if (call.function.name == "wait_in_game")
                 {
                     if (requests.Length == 1) return RequestWait(args);
                     content = "Not scheduled. Review the results and call wait_in_game separately if needed.";
@@ -639,10 +684,34 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         }
 
         // 回查历史图和站内读图一样会耗时。同批资料合并刷新，末尾已有实时图时不再请求。
-        if (input.Refresh is not null && (reviewedCalls != _webCalls + _localPictures || reviewedContent != images.Count))
+        var heldSample = _sampleHold.Seconds > 0 && images.OfType<GameFrameImage>().Any(i => i.Keyframe.HasValue) &&
+            System.Diagnostics.Stopwatch.GetElapsedTime(_sampleHold.Started).TotalSeconds < _sampleHold.Seconds &&
+            archive is SshFrameArchive ssh && ssh.RelayFor(settings) is not null;
+        if (!heldSample && input.Refresh is not null && (reviewedCalls != _webCalls + _localPictures || reviewedContent != images.Count))
             await RefreshAsync(images, token).ConfigureAwait(false);
+        if (images.OfType<GameFrameImage>().LastOrDefault(image => image.Current) is { } latest)
+            _heldReference = latest.Intervention ? null : latest.Keyframe?.Frame;
         if (images.Count > 0) messages.Add(new { role = "user", content = images });
         return null;
+    }
+
+    /// <summary>暂停也会提交松键的空批次，逐切片核对实发输入，避免正反位移相抵。</summary>
+    private int? HeldComparison(AdvisorView view, ExecutionFeedback? execution)
+    {
+        if (_stepImages is not null || execution?.DeliveryFrame is not null || _heldReference is not int prior ||
+            prior >= view.FrameId || archive is not SshFrameArchive ssh || ssh.RelayFor(settings) is null ||
+            view.History.Comparison is not { MouseDx: 0, MouseDy: 0, WheelUp: 0, WheelDown: 0, Keys.Length: 0 } pair ||
+            pair.Earlier.Id < prior) return null;
+        if ((view.History.Index.Actions.Last ?? 0) < prior) return pair.CompletedBatches == 0 ? prior : null;
+        var actions = view.History.Read(new("actions", view.FrameId - prior, Before: view.FrameId)).Actions;
+        if (actions is not { Length: > 0 }) return null;
+        foreach (var batch in actions)
+        {
+            if (batch.Id < prior || batch.Id >= view.FrameId) continue;
+            if (batch.ExtendedKeys is { Length: > 0 } || batch.RetainedKeys is { Length: > 0 } ||
+                batch.Slices.Any(slice => slice.HasMouse || slice.Keys.Count > 0)) return null;
+        }
+        return prior;
     }
 
     /// <summary>搜索、读页和回看历史期间游戏持续进行。用新帧和期间的决策重新核对进度。</summary>
@@ -662,25 +731,34 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         double? waitRemainingSeconds = CanInspect ? view.WaitRemainingSeconds : null;
         double? reviewElapsedSeconds = CanInspect ? view.ReviewElapsedSeconds : null;
         var execution = ExecutionSinceDelivery(view.History, view.FrameId, view.At);
+        _sampleHold = (System.Diagnostics.Stopwatch.GetTimestamp(), Math.Max(view.WaitRemainingSeconds, view.HoldRemainingSeconds ?? 0));
+        var held = _sampleHold.Seconds > 0;
+        // 连续暂停中，一秒前的自动采样通常没有推理请求。引用上下文里确实看过的上一张图。
+        var heldReference = held ? HeldComparison(view, execution) : null;
         Log("current_frame", new { view.At, holdSeconds, view.HoldRemainingSeconds, waitRemainingSeconds, reviewElapsedSeconds,
             executionBatches = execution?.CompletedBatches, executionSegments = execution?.Segments.Count,
             decisions = delta?.Select(d => d.Id), earlierFrame = view.ClosestEarlierView?.FrameId,
-            comparisonFrame = execution?.DeliveryFrame?.Id ?? view.History.Comparison?.Earlier.Id,
-            comparisonSeconds = execution?.DeliveryFrame is { } start ? view.At - start.At : view.History.Comparison?.ElapsedSeconds });
+            comparisonFrame = heldReference ?? execution?.DeliveryFrame?.Id ?? view.History.Comparison?.Earlier.Id,
+            comparisonSeconds = heldReference.HasValue ? null : execution?.DeliveryFrame is { } start
+                ? view.At - start.At : view.History.Comparison?.ElapsedSeconds, heldReference });
         var context = JsonSerializer.Serialize(new { view.FrameId, view.At, waitRemainingSeconds, reviewElapsedSeconds,
-            history = view.History.Index, input.LastHandoff, input.PendingGoal,
+            history = view.History.Index, input.LastHandoff, input.ActiveTask, input.PendingGoal,
             inputs = input.PendingGoal is null ? null : InputOverview.Collect(input with
                 { History = view.History, FrameId = view.FrameId, At = view.At }),
             lastDelivery = execution is null ? null : DeliverySummary(execution, view.FrameId, view.At),
             keysSinceDelivery = execution is null ? KeysSinceDelivery(view.History) : null, taskStart = TaskStart(view.At),
             closestEarlierView = Continuous ? Location(view.ClosestEarlierView) : EarlierSummary(view.ClosestEarlierView),
             newDecisions = Continuous ? null : (delta ?? []).Concat(input.NewDecisions ?? []) }, Json);
-        AppendComparison(images, view.History, execution);
+        // 逐步操作已保留两张实拍。暂停中的自动对照帧没有进入游戏模型归档。
+        if (heldReference is int reference)
+            images.Add(new { type = "text", text = $"对照本轮已附的暂停画面 frameId={reference}。" });
+        else if (_stepImages is null || view.HoldRemainingSeconds is not > 0 || execution?.DeliveryFrame is not null)
+            AppendComparison(images, view.History, execution);
         var timing = CanInspect && (input.WaitRemainingSeconds > 0 || view.HoldRemainingSeconds is not null)
             ? "waitRemainingSeconds 是此刻剩余的输入暂停时间，查资料也计时。需要时可用 current_frame(holdSeconds) 重新取图。\n" : "";
         images.Add(new { type = "text", text = $"Current frame ID {view.FrameId}: " + context + "\n" + timing + (Continuous ? "" : Review) });
-        images.Add(new GameFrameImage(view.Jpeg, current: true,
-            waiting: view.WaitRemainingSeconds > 0 || view.HoldRemainingSeconds > 0));
+        images.Add(new GameFrameImage(view.Jpeg, current: true, waiting: held,
+            run: view.History.Index.Run, frameId: view.FrameId));
         if (execution is null) AppendRecentKeys(images, view.History, view.FrameId);
         return JsonSerializer.Serialize(new { view.FrameId, view.At, view.HoldRemainingSeconds, waitRemainingSeconds,
             reviewElapsedSeconds, history = view.History.Index }, Json);
@@ -771,6 +849,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
     {
         switch (name)
         {
+            case "read_skill":
+                return ReadSkill(args);
             case "read_context":
                 return ReadPriorContext(args, images);
             case "memory_search":
@@ -778,6 +858,8 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             case "memory_update":
             case "memory_delete":
                 return InvokeMemory(name, args);
+            case "read_board":
+                return ReadBoard(args);
             case "archive_frames":
                 return await ReadArchiveAsync(args, images, token).ConfigureAwait(false);
             case "work_notes":

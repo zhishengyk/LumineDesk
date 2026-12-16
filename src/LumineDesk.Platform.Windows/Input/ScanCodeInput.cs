@@ -158,6 +158,19 @@ public sealed class ScanCodeInput : IInputSink
     /// <summary>滚轮，clicks 为格数（原版 scroll(clicks) 乘以 120）。</summary>
     public bool Scroll(int clicks) => SendMouse(0, 0, clicks * WheelDelta, MouseEventWheel);
 
+    /// <summary>由前台游戏窗口校验物理像素位置后调用，在虚拟桌面中定位至像素中心。</summary>
+    internal static bool MoveToPoint(int x, int y)
+    {
+        var width = User32.GetSystemMetrics(78);
+        var height = User32.GetSystemMetrics(79);
+        x -= User32.GetSystemMetrics(76);
+        y -= User32.GetSystemMetrics(77);
+        if (x < 0 || y < 0 || x >= width || y >= height) return false;
+        const uint absoluteVirtual = 0x8000 | 0x4000;
+        return SendMouse((int)((2L * x + 1) * 32768 / width), (int)((2L * y + 1) * 32768 / height),
+            0, MouseEventMove | absoluteVirtual);
+    }
+
     /// <inheritdoc />
     public bool IsCapsLockOn() => (User32.GetKeyState(VirtualKeyCapital) & 1) != 0;
 

@@ -40,7 +40,43 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     InputReviewResult? InputReview = null, ExperienceContext? Experiences = null,
     WorkingNote[]? WorkingNotes = null, AdvisorPhase Phase = AdvisorPhase.Standalone,
     TaskMarker? PreviousTask = null, StallReport? ReportedStall = null, HandoffStatus? LastHandoff = null,
-    PendingGoal? PendingGoal = null);
+    PendingGoal? PendingGoal = null, TaskFocus? ActiveTask = null, SceneObject[]? Board = null,
+    Func<GameStep, CancellationToken, Task<StepReceipt>>? Intervene = null, bool Resuming = false,
+    EarlierTransition? PriorTransition = null, bool DiagnosisPaused = false,
+    IReadOnlyList<SceneChange>? BoardHistory = null);
+
+/// <summary>同一任务曾经切换步骤的原始记录索引。仅标注变化，结果由模型回看判断。</summary>
+public sealed record EarlierTransition(string Run, string Step, int EntryFrame, int LastFrame,
+    int ChangedFrame, string NextStep, int ObservationId, IReadOnlyDictionary<string, int>? InputFrames);
+
+/// <summary>按固定参照物区分对象。实际状态与攻略目标分开，帧号用于回看最近一次实测。</summary>
+public sealed record SceneObject(string Id, string Observed, int Frame, string Target = "", string Avoid = "",
+    string? Name = null, string[]? Aliases = null, SceneTest? Test = null, string? Check = null, bool Background = false);
+
+/// <summary>助手的可检验假设。结论的依据帧与开始验证的帧分开记录。</summary>
+public sealed record SceneTest(string Claim, string Predict, int Started, string Status = "pending",
+    string? Evidence = null, int? Checked = null);
+
+/// <summary>仅记录输入通道实际返回的编号或拒绝原因。预期效果始终由助手另行核对。</summary>
+public sealed record SceneInput(int Source, GameStep Step, string Expected, int? Executed, string? Rejected);
+
+/// <summary>本步骤中一次对象版本、删除或执行回执。关联旧编号便于合并后追溯。</summary>
+public sealed record SceneChange(int Frame, string Kind, SceneObject Item, SceneInput? Receipt = null);
+
+/// <summary>一次局部游戏操作。可选参数只描述本次移动时间、滚轮格数或相对视角。</summary>
+public sealed record GameStep(string Op, int Amount = 0, int Dx = 0, int Dy = 0)
+{
+    /// <summary>只有 burst 能携带一层短动作。整个序列共用同一个现场校验、执行编号和回看帧。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GameStep[]? Actions { get; init; }
+}
+
+/// <summary>执行编号来自已经提交的动作日志，View 是其后的现场，拒绝和取景都没有执行编号。</summary>
+public sealed record StepReceipt(AdvisorView View, int? Executed, string? Rejected = null);
+
+/// <summary>助手确认的一条任务线。保留独立的完成条件、最近进度、依据及可回查的局号和帧号。</summary>
+public sealed record TaskFocus(string Action, string Name, string Checkpoint, string FinishWhen,
+    string Evidence, string? Run, int FrameId);
 
 /// <summary>助手要继续核对的本局目标。原始画面依据与最近一次观察到的结果分开保存。</summary>
 public sealed record PendingGoal(string Objective, int SourceFrameId, string Evidence, string Expected,
@@ -114,13 +150,16 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     GuideReference? GuideReference = null, string? GoalChange = null, double? ReviewHoldSeconds = null,
     GuideLookup? Lookup = null, string? StepMemory = null, string? SessionMemory = null,
     InputReviewRequest? ReviewOnInput = null, ExperienceBook? ExperienceChanges = null,
-    WorkingNote[]? WorkingNotes = null, bool RequestDiagnosis = false, PendingGoal? GoalUpdate = null);
+    WorkingNote[]? WorkingNotes = null, bool RequestDiagnosis = false, PendingGoal? GoalUpdate = null,
+    TaskFocus? FocusUpdate = null, SceneObject[]? Board = null, bool PauseForDiagnosis = false,
+    SceneChange[]? BoardEdits = null);
 
 /// <summary>持久化摘要。建议的 SourceFrameId 记录助手依据的最后一帧，FrameId 记录实际交接帧。两者都不保存图片。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
     string Expected, string Outcome, string State, double At = 0, int? FrameId = null, string? Run = null,
     TaskUpdate? TaskUpdate = null, string? TurnId = null, GuideCitation[]? Citations = null, string? GoalChange = null,
-    int? SourceFrameId = null, double? SourceAt = null);
+    int? SourceFrameId = null, double? SourceAt = null, TaskFocus? FocusUpdate = null,
+    IReadOnlyDictionary<string, int>? InputFrames = null);
 
 /// <summary>仅保留实际匹配的原文。匹配不代表来源与任务相关，缺少引文时匹配状态为空。</summary>
 public sealed record GuideCitation(string Title, string Url, string? Quote, bool? QuoteFound);

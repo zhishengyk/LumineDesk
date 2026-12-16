@@ -57,6 +57,12 @@ public sealed class FakeWindow : IGameWindow
     /// <inheritdoc />
     public void SetCursorClip(bool enabled) => CursorClip = enabled;
 
+    /// <summary>测试控制的客户区指针位置，默认不可核实。</summary>
+    public (int X, int Y)? Pointer { get; set; }
+
+    /// <inheritdoc />
+    public (int X, int Y)? CursorPosition() => Pointer;
+
     /// <summary>切走焦点。</summary>
     public void LoseFocus() => Foreground = (int)OtherWindow;
 

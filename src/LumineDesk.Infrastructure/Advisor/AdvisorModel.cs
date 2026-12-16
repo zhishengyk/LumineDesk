@@ -7,7 +7,7 @@ namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>单帧多模态判断，使用独立对话。指令只发送给观察模型。</summary>
 public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, GuideLibrary? library = null,
-    IGuideImageEncoder? guideEncoder = null, IFrameArchive? archive = null) : IAdvisorModel
+    IGuideImageEncoder? guideEncoder = null, IFrameArchive? archive = null, SkillLibrary? skills = null) : IAdvisorModel
 {
     /// <summary>内置红蓝两色测试图，连接测试不捕获任何窗口。</summary>
     private const string ProbeImage = "iVBORw0KGgoAAAANSUhEUgAAAMAAAACACAYAAABdhGZrAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAJdSURBVHhe7cihAcBADMSw7L/0d4AzdomBiO7dvfwHKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKBi2okJKqadmKAi+gC2ZEsyJW8j1gAAAABJRU5ErkJggg==";
@@ -61,7 +61,7 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
     {
         if (input.AllowReferenceUpdates && trace is not null)
             input = input with { SessionReference = trace.Reference(input) };
-        var tools = new AdvisorTools(options, input, trace, library, guideEncoder, archive);
+        var tools = new AdvisorTools(options, input, trace, library, guideEncoder, archive, skills);
         try
         {
             var result = await ObserveAsync(options, input, tools, token).ConfigureAwait(false);
@@ -121,14 +121,16 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
         tools.Prefetch(content, execution);
         AdvisorTools.AppendComparison(content, input.History, execution);
         content.Add(new { type = "text", text = tools.FrameReview + "\nCurrent frame:" });
-        content.Add(new GameFrameImage(input.Jpeg, current: true, waiting: input.WaitRemainingSeconds > 0));
+        content.Add(new GameFrameImage(input.Jpeg, current: true, waiting: input.WaitRemainingSeconds > 0,
+            run: input.History?.Index.Run, frameId: input.FrameId));
         if (execution is null) tools.AppendRecentKeys(content, input.History, input.FrameId);
         var instructions = tools.ExperienceCount is null ? Instructions : Instructions +
             "\n用 memory_* 按需查阅、保存、修订或删除同游戏的跨局经验。";
+        instructions += "\n" + AdvisorTools.IdentityPrompt + tools.SkillPrompt;
         if (input.WorkingNotes is not null)
             instructions += "\n用 work_notes 分开记本局事实、假设、失败和攻略图文。受阻时往前核对攻略，保留最早未证实的前置步骤和出处。";
         if (archive is not null && input.History is not null && input.GuideRuns is { Count: > 0 })
-            instructions += "\n用 archive_frames 按 run 和帧号回看原图，核实是否回到原地。";
+            instructions += "\n用 archive_frames 按 run 和帧号回看原图。重试时用 priorTransition、历史观察的 inputFrames 核实之前实际选了什么及后果。";
         var search = options.Provider == SearchProvider.Unified
             ? "新步骤或受阻时优先检索。自行组合 web_search / web_fetch 和 site_search / site_read，保留有用证据。"
             : tools.IsLibrary ? LibraryInstructions : tools.IsCommunity ? SiteInstructions : SearchInstructions;
@@ -151,9 +153,10 @@ public sealed class AdvisorModel(AdvisorHttp http, AdvisorTrace? trace = null, G
             payload["reasoning_effort"] = settings.ReasoningEffort.Trim();
         if (tools.Length > 0) payload["tools"] = tools;
         var raw = observation is not null && archive is SshFrameArchive ssh && ssh.RelayFor(settings) is { } relay
-            ? await relay.ChatAsync(settings, payload, observation.Log, token).ConfigureAwait(false)
+            ? await relay.ChatAsync(settings, payload, observation.Log, token, observation.SpatialScope).ConfigureAwait(false)
             : await http.ModelAsync(settings, "chat/completions", payload, token,
-                bytes => observation?.Log("model_request", new { bytes, settings.UploadKibPerSecond })).ConfigureAwait(false);
+                bytes => observation?.Log("model_request", new { bytes, settings.UploadKibPerSecond }),
+                maxEffort: AdvisorHttp.UsesMaxEffort(settings)).ConfigureAwait(false);
         return JsonNode.Parse(raw)?["choices"]?[0]?["message"] ?? throw new JsonException("Missing message");
     }
 

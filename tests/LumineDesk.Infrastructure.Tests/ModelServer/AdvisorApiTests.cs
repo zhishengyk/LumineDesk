@@ -469,6 +469,7 @@ public sealed class AdvisorApiTests
     [InlineData("", null)]
     [InlineData("   ", null)]
     [InlineData(" low ", "low")]
+    [InlineData(" max ", "max")]
     [InlineData("none", "none")]
     public async Task OptionalReasoningEffortAppliesToProbeAndToolFollowup(string value, string? expected)
     {
@@ -480,6 +481,7 @@ public sealed class AdvisorApiTests
         _options.ReasoningEffort = value;
         var copy = _options.Copy();
         _options.ReasoningEffort = "other";
+        Assert.Equal(expected == "max" ? 240 : 100, AdvisorHttp.ChatTimeoutSeconds(copy));
         Assert.True(await model.ProbeAsync(copy, default));
         handler.Json(path, """{"choices":[{"message":{"tool_calls":[{"id":"x","function":{"name":"read_history","arguments":"{\"kind\":\"actions\",\"count\":1}"}}]}}]}""",
             configure: _ => handler.Json(path, """{"choices":[{"message":{"content":"{}"}}]}"""));

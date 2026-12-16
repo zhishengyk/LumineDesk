@@ -4,6 +4,8 @@
   "strings": {
     "supervisor": {
       "timedWait": "允许助手定时等待，期间继续观察",
+      "spatialMemory": "回看相似地点（需配置远端视觉模型）",
+      "intervene": "卡住时允许助手逐步操作（移动、视角、交互、菜单和点击）",
       "timeLeft": "原地等待剩余秒数 ",
       "title": "智能任务助手",
       "enable": "启用智能任务助手",

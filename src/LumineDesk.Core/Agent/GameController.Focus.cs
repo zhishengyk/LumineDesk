@@ -101,8 +101,7 @@ public sealed partial class GameController
                     break;
                 }
 
-                AddActiveKey(key);
-                SetKey(key, true);
+                PressKey(key);
             }
 
             if (!lostAgain)

@@ -29,6 +29,9 @@ public sealed class InferenceStep
     /// <summary>随会话释放的助手。推理线程不等待观察结果。</summary>
     private readonly SupervisorSession? _supervisor;
 
+    /// <summary>让执行线程在最后一刻复核操作授权。</summary>
+    internal bool StepActive(string id) => _supervisor?.StepActive(id) == true;
+
     /// <summary>创建推理器。</summary>
     public InferenceStep(IModelServer model, IFrameEncoder encoder, IClock clock, FrameSize frameSize, StopSignal stop,
         SupervisorSession? supervisor = null)
@@ -73,10 +76,12 @@ public sealed class InferenceStep
         {
             // 1. 缩放并编码当前帧。为控制执行记录体积，图片不写入记录（processed_frame 保持 null，与原版不同），只记尺寸和耗时。
             byte[]? jpeg = null;
+            SupervisorWorker.StepBatch? step = null;
             if (frame is not null)
             {
                 var encoded = _encoder.Encode(frame, _frameSize);
                 hint = _supervisor?.Observe(frame, _encoder, encoded.Jpeg, observationIndex);
+                if (hint is null) step = _supervisor?.TakeStep(frame, _encoder, observationIndex);
                 frame.Dispose();
                 frame = null;
                 jpeg = encoded.Jpeg;
@@ -87,13 +92,20 @@ public sealed class InferenceStep
             }
 
             // 等待期间仍完成本帧采集与观察。沿用中性批次释放按键，不向模型发送伪造的决策历史。
-            if (hint is null && _supervisor?.WaitRemainingSeconds is > 0 and var remaining)
+            if (hint is null && (step is not null || _supervisor?.WaitRemainingSeconds > 0))
             {
-                var idle = ActionProtocol.EmptyBatch();
+                var idle = step?.Actions ?? ActionProtocol.EmptyBatch();
                 record["inference_finished_monotonic"] = _clock.Now;
                 record["inference_finished_at_unix"] = _clock.UnixNow;
-                record["inference_status"] = "advisor_wait";
-                record["advisor_wait_remaining_seconds"] = remaining;
+                record["inference_status"] = step is null ? "advisor_wait" : "advisor_step";
+                if (step is not null) record["advisor_step_id"] = step.Id;
+                if (step?.Pointer is { } point)
+                {
+                    record["advisor_point_x"] = point.Dx;
+                    record["advisor_point_y"] = point.Dy;
+                    record["advisor_pointer_op"] = point.Op;
+                }
+                record["advisor_wait_remaining_seconds"] = _supervisor?.WaitRemainingSeconds;
                 record["action_string"] = ActionSlice.ToJson(idle);
                 record["thought"] = "";
                 record["reasoning_emitted"] = false;

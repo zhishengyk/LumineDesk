@@ -164,6 +164,10 @@ internal static partial class User32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetCursorPos(out Point point);
 
+    /// <summary>检查目标游戏坐标是否被其他窗口覆盖。</summary>
+    [LibraryImport("user32.dll")]
+    public static partial nint WindowFromPoint(Point point);
+
     /// <summary>获取与窗口重叠面积最大的显示器。</summary>
     [LibraryImport("user32.dll")]
     public static partial nint MonitorFromWindow(nint window, uint flags);

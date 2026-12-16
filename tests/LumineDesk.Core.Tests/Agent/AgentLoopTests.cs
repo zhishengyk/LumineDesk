@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using LumineDesk.Core.Agent;
 using LumineDesk.Core.Configuration;
 using LumineDesk.Core.Ports;
+using LumineDesk.Core.Protocol;
 using LumineDesk.Core.Telemetry;
 using LumineDesk.Core.Tests.Fakes;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -12,6 +13,26 @@ namespace LumineDesk.Core.Tests.Agent;
 /// <summary>运行循环的端到端行为（全部 Port 用假实现）。</summary>
 public class AgentLoopTests
 {
+    /// <summary>被拦截的按下只保留在原始输出，助手历史和输入设备均看不到这次操作。</summary>
+    [Fact]
+    public void ClickGuard_SeparatesModelIntentFromReceipt()
+    {
+        using var env = new TestEnvironment(new() { BlockedClickRegions = [new(650, 450, 1000, 1000)] });
+        env.Window.Pointer = (982, 650);
+        var model = new FakeModelServer().Reply(FakeModelServer.DefaultReply.Replace(" W", " RB"));
+        var log = new MemoryRunLog();
+        CreateLoop(env, model, log, new FakeTakeover(), 1).Run();
+        var record = Assert.Single(Ordered(log));
+        Assert.Contains("RMB", record["action_string"]!.ToString());
+        Assert.DoesNotContain("RMB", record["click_guard_frames"]!.ToString());
+        Assert.DoesNotContain("down:RMB", env.Input.Events);
+        var history = new SessionHistory();
+        history.Capture(0, 0, [1]);
+        history.Started(0, [new ActionSlice(0, 0, 0, ["RMB"])]);
+        history.Commit(record);
+        Assert.Null(history.LastExecuted("RMB"));
+    }
+
     /// <summary>创建运行循环。</summary>
     private static AgentLoop CreateLoop(TestEnvironment env, FakeModelServer model, MemoryRunLog log, FakeTakeover takeover,
         int maxSteps, ContinuitySettings? continuity = null)

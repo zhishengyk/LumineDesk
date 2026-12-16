@@ -8,7 +8,7 @@ namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>助手独占的 SSH 会话。动作模型连接不经过本通道，关闭时随宿主释放。</summary>
 internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo, string root, string baseUrl,
-    string model) : IDisposable
+    string model, string? spatialRoot = null, string? spatialPython = null) : IDisposable
 {
     /// <summary>保持单个请求及其回包成对，取消后不在旧连接上继续读取。</summary>
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -23,13 +23,15 @@ internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo
     internal bool Matches(SupervisorSettings settings) => settings.Ready &&
         settings.BaseUrl.Trim().TrimEnd('/') == baseUrl && settings.Model.Trim() == model;
 
-    /// <summary>按请求编号验证帧，仅取摘要。真实路径、原始图片和模型认证均不参与这次往返。</summary>
-    internal async Task<IReadOnlyDictionary<int, object>> LocateAsync(Dictionary<Guid, int> map, CancellationToken token)
+    /// <summary>已授权的帧按请求编号查找，无推理请求的暂停帧按局号和帧号查找。只返回摘要。</summary>
+    internal async Task<IReadOnlyDictionary<int, object>> LocateAsync(Dictionary<Guid, int> map, Guid run,
+        int[] frameIds, CancellationToken token)
     {
         var result = new Dictionary<int, object>();
-        if (map.Count == 0) return result;
+        if (frameIds.Length == 0 || run == Guid.Empty) return result;
         var ids = map.Keys.Select(r => r.ToString("N")).ToArray();
-        var request = JsonSerializer.SerializeToUtf8Bytes(new { locate = ids });
+        var paused = frameIds.Except(map.Values).ToArray();
+        var request = JsonSerializer.SerializeToUtf8Bytes(new { locate = ids, run = run.ToString("N"), paused });
         var response = await ExchangeAsync(request, null, 0, null, token).ConfigureAwait(false);
         var found = response["found"]?.AsObject() ?? throw new InvalidDataException();
         foreach (var (id, frame) in map)
@@ -37,21 +39,29 @@ internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo
             if (found[id.ToString("N")]?.GetValue<string>() is { Length: 64 } digest && digest.All(char.IsAsciiHexDigit))
                 result.Add(frame, new GameFrameImage(null, digest: digest));
         }
+        foreach (var frame in paused)
+        {
+            var key = frame.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (response["paused"]?[key]?.GetValue<string>() is { Length: 64 } digest && digest.All(char.IsAsciiHexDigit))
+                result.Add(frame, new GameFrameImage(null, digest: digest));
+        }
         return result;
     }
 
     /// <summary>只对有类型的游戏图使用引用，日志只包含数量、字节数和状态。</summary>
     internal async Task<string> ChatAsync(SupervisorSettings settings, object payload, Action<string, object> log,
-        CancellationToken token)
+        CancellationToken token, object? scope = null)
     {
         if (!Matches(settings)) throw new InvalidOperationException("Frame relay destination changed");
         token.ThrowIfCancellationRequested();
         var frames = new FrameReferenceWriter();
         var options = new JsonSerializerOptions(AdvisorTools.Json) { Converters = { frames } };
-        var request = JsonSerializer.SerializeToUtf8Bytes(new { payload, apiKey = settings.ApiKey?.Trim() }, options);
+        var timeoutSeconds = AdvisorHttp.ChatTimeoutSeconds(settings);
+        var spatial = settings.SpatialMemory && spatialRoot is not null && spatialPython is not null ? scope : null;
+        var request = JsonSerializer.SerializeToUtf8Bytes(new { payload, apiKey = settings.ApiKey?.Trim(), timeoutSeconds, spatial }, options);
         if (frames.Latest is null) throw new InvalidDataException("Missing current frame");
-        log("model_request", new { bytes = request.Length + 1, settings.UploadKibPerSecond, relay = true });
-        var result = await ExchangeAsync(request, frames.Latest, settings.UploadKibPerSecond, log, token)
+        log("model_request", new { bytes = request.Length + 1, settings.UploadKibPerSecond, relay = true, timeoutSeconds });
+        var result = await ExchangeAsync(request, frames.Latest, settings.UploadKibPerSecond, log, token, timeoutSeconds + 15)
             .ConfigureAwait(false);
         var status = result["status"]?.GetValue<int>() ?? throw new InvalidDataException();
         if (status is < 200 or >= 300)
@@ -80,9 +90,19 @@ internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo
         var process = _process = Process.Start(startInfo(command)) ?? throw new IOException("SSH did not start");
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         await process.StandardInput.BaseStream.WriteAsync(code, token).ConfigureAwait(false);
-        var header = JsonSerializer.SerializeToUtf8Bytes(new { root, baseUrl, model });
+        var header = JsonSerializer.SerializeToUtf8Bytes(new { root, baseUrl, model, spatialRoot, spatialPython,
+            spatialSource = spatialRoot is not null && spatialPython is not null ? SpatialProgram() : null });
         await WriteAsync(process, header, 0, token).ConfigureAwait(false);
         return process;
+    }
+
+    /// <summary>仅从发布包加载视觉检索程序，网络请求和工具入参不能提供代码。</summary>
+    internal static string SpatialProgram()
+    {
+        using var stream = typeof(AdvisorFrameRelay).Assembly.GetManifestResourceStream("LumineDesk.Advisor.spatial_memory.py")
+            ?? throw new InvalidDataException("Missing spatial memory program");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
     }
 
     /// <summary>SSH 管道使用单行 UTF-8，仍遵循用户设置的本机上传速率。</summary>
@@ -101,12 +121,13 @@ internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo
 
     /// <summary>取消会终止本通道，避免挂起的管道读取阻塞后续观察。</summary>
     private async Task<JsonObject> ExchangeAsync(byte[] request, GameFrameImage? latest, int rate,
-        Action<string, object>? log, CancellationToken token)
+        Action<string, object>? log, CancellationToken token, int deadlineSeconds = 30)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, _shutdown.Token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(latest is null ? 30 : 115));
+        deadline.CancelAfter(TimeSpan.FromSeconds(deadlineSeconds));
         var ct = deadline.Token;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
+        var drained = false;
         try
         {
             var process = await ConnectAsync(ct).ConfigureAwait(false);
@@ -137,8 +158,29 @@ internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo
                 {
                     assembled = true;
                     log?.Invoke("frame_relay", new { bytes = request.Length + 1 + extra, waitingBytes = extra,
+                        keyframeId = reply["keyframeId"]?.GetValue<int>(), keySaved = reply["keySaved"]?.GetValue<bool>(),
+                        maxEffort = reply["maxEffort"]?.GetValue<bool>(), spatial = reply["spatial"]?.DeepClone(),
                         gatewayBytes = size.GetValue<int>(), frames = reply["frames"]!.GetValue<int>(),
                         distinct = reply["distinct"]!.GetValue<int>(), missing = reply["missing"]!.GetValue<int>() });
+                    if (reply["spatial"] is not null)
+                    {
+                        // 仅在收到完整组图回执后可单独取消网关请求。读取本轮最后一行期间仍独占通道。
+                        registration.Dispose();
+                        var pending = process.StandardOutput.ReadLineAsync();
+                        try
+                        {
+                            return FinalReply(await pending.WaitAsync(ct).ConfigureAwait(false));
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested && !_shutdown.IsCancellationRequested)
+                        {
+                            using var grace = new CancellationTokenSource(TimeSpan.FromMilliseconds(800));
+                            await WriteAsync(process, "{\"cancel\":true}"u8.ToArray(), 0, grace.Token).ConfigureAwait(false);
+                            _ = FinalReply(await pending.WaitAsync(grace.Token).ConfigureAwait(false));
+                            drained = true;
+                            log?.Invoke("frame_relay_cancelled", new { keptWarm = true });
+                            throw;
+                        }
+                    }
                     continue;
                 }
                 if (latest is null ? reply["found"] is null : !assembled || reply["status"] is null)
@@ -148,7 +190,7 @@ internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo
         }
         catch
         {
-            Disconnect();
+            if (!drained) Disconnect();
             ct.ThrowIfCancellationRequested();
             throw;
         }
@@ -157,6 +199,14 @@ internal sealed class AdvisorFrameRelay(Func<string, ProcessStartInfo> startInfo
             _gate.Release();
             if (_shutdown.IsCancellationRequested) Disconnect();
         }
+    }
+
+    /// <summary>只接受单次组图之后唯一的网关结果，其他消息要求重新建立通道。</summary>
+    private static JsonObject FinalReply(string? line)
+    {
+        if (line is null) throw new EndOfStreamException("Frame relay disconnected");
+        var reply = JsonNode.Parse(line)?.AsObject() ?? throw new InvalidDataException();
+        return reply["status"] is not null ? reply : throw new InvalidDataException("Unexpected frame relay response");
     }
 
     /// <summary>只终止本客户端创建的 SSH 进程。</summary>

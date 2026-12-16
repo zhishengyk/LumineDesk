@@ -1,4 +1,5 @@
 using LumineDesk.Core.Protocol;
+using Microsoft.Extensions.Logging;
 
 namespace LumineDesk.Core.Agent;
 
@@ -12,6 +13,12 @@ public sealed partial class GameController
 
     /// <summary>当前由模型按住的按键。</summary>
     private readonly HashSet<string> _activeKeys = new(StringComparer.Ordinal);
+
+    /// <summary>被拦截的鼠标手势，直到切片明确松开为止，防止跨批拖移时补发按下。</summary>
+    private readonly HashSet<string> _suppressedButtons = new(StringComparer.Ordinal);
+
+    /// <summary>仅配置了点击区域的会话需要记录过滤前后的差异。</summary>
+    internal bool HasClickGuard => _options.BlockedClickRegions.Count != 0;
 
     /// <summary>保护 <see cref="_activeKeys"/>。</summary>
     private readonly object _keysLock = new();
@@ -42,8 +49,9 @@ public sealed partial class GameController
     /// <param name="keepInputs">批次结束后调用，返回 true 表示保留当前按住的键交给下一批。</param>
     /// <param name="onSlice">每个切片执行后调用。</param>
     /// <param name="onBatchComplete">最后一个切片之后、交接检查之前调用。</param>
+    /// <param name="continueInput">可选的临时输入授权。每个切片前检查，撤销后立即松键，不进行交接。</param>
     public void Step(IReadOnlyList<ActionSlice> action, Func<bool>? keepInputs = null,
-        Action<ActionSlice>? onSlice = null, Action? onBatchComplete = null)
+        Action<ActionSlice>? onSlice = null, Action? onBatchComplete = null, Func<bool>? continueInput = null)
     {
         var retainInputs = false;
         try
@@ -53,8 +61,10 @@ public sealed partial class GameController
             _executingRealtime = true;
             foreach (var slice in action)
             {
+                if (continueInput is not null && !continueInput()) return;
                 ExecuteOneStep(slice);
-                onSlice?.Invoke(slice);
+                onSlice?.Invoke(_suppressedButtons.Count == 0 ? slice :
+                    slice with { Keys = slice.Keys.Where(key => !_suppressedButtons.Contains(key)).ToArray() });
             }
 
             onBatchComplete?.Invoke();
@@ -156,6 +166,7 @@ public sealed partial class GameController
             desired.Remove("f12");
         }
 
+        if (_suppressedButtons.Count != 0) _suppressedButtons.RemoveWhere(key => !desired.Contains(key));
         var active = ActiveKeys;
         ReleaseKeys(active.Where(key => !desired.Contains(key)));
 
@@ -164,8 +175,7 @@ public sealed partial class GameController
         foreach (var key in pressKeys)
         {
             CheckRealtimeInput();
-            AddActiveKey(key);
-            SetKey(key, true);
+            PressKey(key);
         }
 
         CheckRealtimeInput();
@@ -194,6 +204,24 @@ public sealed partial class GameController
         {
             _monitor.OnSliceExecuted(_clock.Now - started, _options.ActionDurationSeconds);
         }
+    }
+
+    /// <summary>首次按下及失焦恢复共用此入口。只过滤鼠标按下，已发送的按键始终允许松开。</summary>
+    private void PressKey(string key)
+    {
+        if (HasClickGuard && KeyNames.MouseButtons.Contains(key))
+        {
+            if (_suppressedButtons.Contains(key)) return;
+            var cursor = _window.CursorPosition();
+            if (cursor is not { } p || _options.BlockedClickRegions.Any(region => region.Contains(p.X, p.Y)))
+            {
+                _suppressedButtons.Add(key);
+                _logger.LogInformation("Blocked {Button} press at {Cursor}", key, cursor);
+                return;
+            }
+        }
+        AddActiveKey(key);
+        SetKey(key, true);
     }
 
     /// <summary>按下或松开一个键，系统拒绝时抛出异常（原版 <c>_set_key</c>）。</summary>

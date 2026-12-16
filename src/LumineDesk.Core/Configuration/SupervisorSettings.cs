@@ -27,6 +27,12 @@ public sealed class SupervisorSettings
     /// <summary>允许模型明确请求一段无输入时间，默认关闭。</summary>
     public bool AllowTimedWait { get; set; }
 
+    /// <summary>允许受阻时由任务助手逐步操作，需同时开启暂停权限。默认关闭。</summary>
+    public bool AllowIntervention { get; set; }
+
+    /// <summary>仅在已配置受信远端组图和视觉模型时使用地点回忆。</summary>
+    public bool SpatialMemory { get; set; } = true;
+
     /// <summary>默认使用模型原生搜索，失败时转入本机 FreeResearch。</summary>
     public SearchProvider Provider { get; set; }
 

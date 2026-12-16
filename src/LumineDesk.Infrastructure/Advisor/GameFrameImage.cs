@@ -5,7 +5,8 @@ using System.Text.Json.Serialization;
 namespace LumineDesk.Infrastructure.Advisor;
 
 /// <summary>仅标记客户端生成的游戏图。普通 HTTP 序列化仍输出原始 JPEG，网页图片和文字不经过这里。</summary>
-internal sealed class GameFrameImage(byte[]? jpeg, bool current = false, bool waiting = false, string? digest = null)
+internal sealed class GameFrameImage(byte[]? jpeg, bool current = false, bool waiting = false, string? digest = null,
+    bool intervention = false, string? run = null, int frameId = 0)
 {
     /// <summary>原始编码结果只在需要时计算一次摘要，工具往返重用该值。</summary>
     private string? _digest = digest;
@@ -16,8 +17,15 @@ internal sealed class GameFrameImage(byte[]? jpeg, bool current = false, bool wa
     /// <summary>实时观察或工具刷新产生的画面。</summary>
     internal bool Current => current;
 
+    /// <summary>仅客户端本身产生的单步干预截图可以更新远端核验预览。</summary>
+    internal bool Intervention => intervention;
+
     /// <summary>暂停推理时的实时帧可能从未传到动作服务。历史回看没有补传权限。</summary>
     internal byte[]? WaitingFrame => current && waiting ? jpeg : null;
+
+    /// <summary>只给本机暂停时采集的实时图附加归档坐标，禁止从模型参数构造写入位置。</summary>
+    internal (Guid Run, int Frame)? Keyframe => WaitingFrame is not null && frameId > 0 &&
+        Guid.TryParseExact(run, "N", out var id) && id != Guid.Empty ? (id, frameId) : null;
 
     /// <summary>标准多模态内容类型。</summary>
     [JsonPropertyName("type")]
@@ -47,7 +55,13 @@ internal sealed class FrameReferenceWriter : JsonConverter<GameFrameImage>
         writer.WriteString("type", "lumine_frame");
         writer.WriteString("sha256", frame.Digest);
         if (frame.Current) writer.WriteBoolean("current", true);
+        if (frame.Intervention) writer.WriteBoolean("intervention", true);
         if (frame.WaitingFrame is not null) writer.WriteBoolean("waiting", true);
+        if (frame.Keyframe is { } key)
+        {
+            writer.WriteString("run", key.Run.ToString("N"));
+            writer.WriteNumber("frameId", key.Frame);
+        }
         writer.WriteEndObject();
     }
 }

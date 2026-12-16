@@ -33,6 +33,31 @@ public sealed class Win32GameWindow : IGameWindow
     /// <inheritdoc />
     public string Title { get; }
 
+    /// <inheritdoc />
+    public (int X, int Y)? CursorPosition() => WindowGeometry.InPhysicalPixels<(int, int)?>(() =>
+    {
+        if (!WindowGeometry.TryGetClientScreenRect(Handle, out var rect) ||
+            _initialSize != (rect.Width, rect.Height) || !User32.GetCursorPos(out var cursor) ||
+            cursor.X < rect.Left || cursor.X >= rect.Right || cursor.Y < rect.Top || cursor.Y >= rect.Bottom ||
+            User32.WindowFromPoint(cursor) != Handle || User32.GetForegroundWindow() != Handle)
+            return null;
+        return ((cursor.X - rect.Left) * 1000 / rect.Width, (cursor.Y - rect.Top) * 1000 / rect.Height);
+    });
+
+    /// <summary>只在当前游戏的客户区定位，下一帧必须另行核对同一位置后才能单击。</summary>
+    public unsafe bool TryPoint(int x, int y, bool verifyOnly)
+    {
+        if (x is < 1 or > 999 || y is < 1 or > 999 || User32.GetForegroundWindow() != Handle ||
+            !WindowGeometry.TryGetClientScreenRect(Handle, out var rect) || _initialSize != (rect.Width, rect.Height))
+            return false;
+        var point = new Point { X = rect.Left + x * rect.Width / 1000, Y = rect.Top + y * rect.Height / 1000 };
+        var info = new CursorInfo { Size = (uint)sizeof(CursorInfo) };
+        if (!User32.GetCursorInfo(ref info) || (info.Flags & User32.CursorShowing) == 0 || info.Cursor == 0 ||
+            User32.WindowFromPoint(point) != Handle || User32.GetForegroundWindow() != Handle) return false;
+        if (!verifyOnly) return Input.ScanCodeInput.MoveToPoint(point.X, point.Y);
+        return User32.GetCursorPos(out var cursor) && cursor.X == point.X && cursor.Y == point.Y;
+    }
+
     /// <summary>
     /// 检查窗口：已关闭、尺寸不受支持或运行中发生尺寸变化时返回错误。
     /// 窗口仍在前台且开启了范围限制时，顺带确认限制没有被游戏或系统覆盖（窗口移动后也会随之更新）。

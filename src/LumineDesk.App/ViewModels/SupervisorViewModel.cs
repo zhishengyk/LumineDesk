@@ -110,6 +110,20 @@ public sealed partial class SupervisorViewModel : ObservableObject
         set { if (value != AllowTimedWait) { Current.AllowTimedWait = value; Changed(nameof(AllowTimedWait)); } }
     }
 
+    /// <summary>单独授权临时介入。变更时与等待设置一样重建工作者。</summary>
+    public bool AllowIntervention
+    {
+        get => Current.AllowIntervention;
+        set { if (value != AllowIntervention) { Current.AllowIntervention = value; Changed(nameof(AllowIntervention)); } }
+    }
+
+    /// <summary>复用远端帧归档检索相似地点。</summary>
+    public bool SpatialMemory
+    {
+        get => Current.SpatialMemory;
+        set { if (value != SpatialMemory) { Current.SpatialMemory = value; Changed(nameof(SpatialMemory)); } }
+    }
+
     /// <summary>按需查询公开资料。</summary>
     public bool SearchEnabled
     {

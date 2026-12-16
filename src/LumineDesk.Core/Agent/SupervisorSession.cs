@@ -76,6 +76,9 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         }
     }
 
+    /// <summary>只有第一段游戏运行有机会接续任务。焦点变化和配置更新沿用当前局。</summary>
+    private bool _started;
+
     /// <summary>在同步门内只交换引用并安排后台工作。</summary>
     private void Restart()
     {
@@ -89,7 +92,8 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         old?.Stop();
         if (!_disposed && _running && _settings.Enabled && _settings.Ready && !_context.Stop.IsCancellationRequested)
         {
-            _worker = new SupervisorWorker(_context, _settings, _history ??= new SessionHistory());
+            _worker = new SupervisorWorker(_context with { CheckResume = !_started }, _settings, _history ??= new SessionHistory());
+            _started = true;
         }
     }
 
@@ -118,6 +122,17 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
 
     /// <summary>仅当前工作者可以临时让实时模型保持无输入。</summary>
     internal double WaitRemainingSeconds => _worker?.WaitRemainingSeconds ?? 0;
+
+    /// <summary>只在当前帧仍符合工作者提交的现场时领取一次。沿用原游戏输入线程。</summary>
+    internal SupervisorWorker.StepBatch? TakeStep(IFrameLease frame, IFrameEncoder encoder, int observationIndex)
+    {
+        var worker = _worker;
+        if (worker is null || !worker.NeedsStep) return null;
+        return worker.TakeStep(encoder.ComputeSignature(frame), encoder.ComputeColorHistogram(frame), observationIndex);
+    }
+
+    /// <summary>排队后撤销授权、切换设置或接管时，不再执行这条指令。</summary>
+    internal bool StepActive(string id) => _worker?.StepActive(id) == true;
 
     /// <summary>成功响应才记为送达，请求失败也唤醒观察者重新核对。</summary>
     internal void Acknowledge(AdvisorHint hint, bool accepted) => _worker?.Acknowledge(hint, accepted);
@@ -149,4 +164,4 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
 /// <summary>每个动作会话的只读依赖。采样间隔可在回放测试时缩短。</summary>
 internal sealed record SupervisorContext(IAdvisorModel Model, IGuideSearch Search, ITaskMemory Memory,
     IClock Clock, string Game, string Goal, bool CanAppend, bool CanReplan, CancellationToken Stop, int IntervalMs = 4000,
-    string? SessionReference = null, bool AllowReferenceUpdates = false);
+    string? SessionReference = null, bool AllowReferenceUpdates = false, bool CheckResume = false);

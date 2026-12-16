@@ -172,7 +172,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 var trace = record["action_continuity"] as JsonObject;
                 var extension = trace?["extension"] as JsonObject;
                 var held = (extension?["held_keys"] as JsonArray)?.Select(v => v!.GetValue<string>()).ToArray();
-                if (trace?["executed_frames"] is JsonArray actual)
+                if ((record["click_guard_frames"] ?? trace?["executed_frames"]) is JsonArray actual)
                 {
                     // 自适应模式使用实际交接给窗口的切片，包含延长按键的单独时长。
                     batch = actual.Select(frame => new ActionSlice(frame![0]![0]!.GetValue<int>(),
@@ -288,7 +288,11 @@ internal sealed class SessionHistory(long? imageBudget = null)
             for (var i = 0; i < index.Observations.Count; i++)
             {
                 var note = notes[i];
-                if (note.TaskUpdate is not { Task: not null } update || string.IsNullOrWhiteSpace(update.Reason)) continue;
+                if (note.TaskUpdate is not { Task: not null } update || string.IsNullOrWhiteSpace(update.Reason))
+                {
+                    if (note.FocusUpdate is not null) changes.Add(new(i + 1, note));
+                    continue;
+                }
                 if (note.Run != run)
                 {
                     run = note.Run;
@@ -296,7 +300,7 @@ internal sealed class SessionHistory(long? imageBudget = null)
                 }
                 var next = update.Task.Trim();
                 var condition = next.Length == 0 ? "" : update.Prerequisite?.Trim() ?? prerequisite;
-                if (next == task && condition == prerequisite) continue;
+                if (next == task && condition == prerequisite && note.FocusUpdate is null) continue;
                 task = next;
                 prerequisite = condition;
                 changes.Add(new(i + 1, note));
@@ -318,7 +322,9 @@ internal sealed class SessionHistory(long? imageBudget = null)
                     !Contains(note.Evidence) && !Contains(note.Attempt) && !Contains(note.Expected) &&
                     !Contains(note.Objective) && !Contains(note.Plan) && !Contains(note.GoalChange) &&
                     !Contains(note.TaskUpdate?.Task) && !Contains(note.TaskUpdate?.Reason) &&
-                    !Contains(note.TaskUpdate?.Prerequisite)) continue;
+                    !Contains(note.TaskUpdate?.Prerequisite) && !Contains(note.FocusUpdate?.Name) &&
+                    !Contains(note.FocusUpdate?.Checkpoint) && !Contains(note.FocusUpdate?.Evidence) &&
+                    !Contains(note.FocusUpdate?.FinishWhen)) continue;
                 rows.Add(new(i + 1, note));
             }
             return rows.ToArray();

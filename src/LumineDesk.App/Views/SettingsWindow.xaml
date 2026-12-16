@@ -146,6 +146,16 @@
                                                  AutomationProperties.Name="{l:Tr supervisor.timedWait}" />
                                 <TextBlock Style="{StaticResource RowTitle}" Text="{l:Tr supervisor.timedWait}" />
                             </DockPanel>
+                            <DockPanel Margin="0,0,0,6" IsEnabled="{Binding AllowTimedWait}">
+                                <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding AllowIntervention}"
+                                                 AutomationProperties.Name="{l:Tr supervisor.intervene}" />
+                                <TextBlock Style="{StaticResource RowTitle}" TextWrapping="Wrap" Text="{l:Tr supervisor.intervene}" />
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding SpatialMemory}"
+                                                 AutomationProperties.Name="{l:Tr supervisor.spatialMemory}" />
+                                <TextBlock Style="{StaticResource RowTitle}" TextWrapping="Wrap" Text="{l:Tr supervisor.spatialMemory}" />
+                            </DockPanel>
                             <DockPanel>
                                 <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding SearchEnabled}"
                                                  AutomationProperties.Name="{l:Tr supervisor.search}" />

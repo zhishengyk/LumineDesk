@@ -9,7 +9,7 @@ internal sealed partial class AdvisorTools
     /// <summary>编号对应观察中的 frameId，绝不把归档内部序号当成帧号。</summary>
     private static readonly JsonNode ArchiveSchema = JsonNode.Parse("""
         {"type":"function","function":{"name":"archive_frames",
-        "description":"Compare original gameplay JPEGs by exact frame ids, even after cache eviction. For another run, first look up run and frameId in read_history observations for this goal. Waiting steps and missing frames may have no image. Use the actual frameId, not the observation record id.",
+        "description":"Compare original gameplay and paused keyframes by exact frame ids, even after cache eviction. For another run, look up run and frameId in read_history observations for this goal. Unsampled waits may have no image. Use frameId, not the observation record id.",
         "parameters":{"type":"object","properties":{
           "run":{"type":"string","description":"Run from a prior observation. Defaults to the current run."},
           "ids":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"uniqueItems":true}
@@ -31,7 +31,7 @@ internal sealed partial class AdvisorTools
         try
         {
             if (archive is SshFrameArchive ssh && ssh.RelayFor(settings) is { } relay)
-                found = await relay.LocateAsync(ssh.Resolve(run, ids, token), token).ConfigureAwait(false);
+                found = await relay.LocateAsync(ssh.Resolve(run, ids, token), run, ids, token).ConfigureAwait(false);
             else
                 found = (await archive!.ReadAsync(run, ids, token).ConfigureAwait(false))
                     .ToDictionary(p => p.Key, p => HistoryTools.Image(p.Value));
