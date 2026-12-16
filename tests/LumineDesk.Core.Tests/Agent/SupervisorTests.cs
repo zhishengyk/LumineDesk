@@ -200,6 +200,119 @@ public sealed class SupervisorTests
         }
     }
 
+    /// <summary>复现刷新后错误失去暂停、短动作提前交还、模型超时和旧画面交还。用伪时钟跨越五分钟。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ControlSurvivesRefreshBurstErrorAndSceneChangeUntilReleased(bool send)
+    {
+        var request = Stuck with { Hint = "", RequestDiagnosis = true, NextObservationSeconds = 0 };
+        var fake = new Replay { Answer = request, CancelGate = true };
+        fake.Options.AllowTimedWait = fake.Options.AllowIntervention = true;
+        var worker = new SupervisorWorker(fake.Context(true), fake.Options);
+        var id = 0;
+        // 向工作者递交真实请求后的下一帧，避免提前供图。
+        async Task<AdvisorHint?> Feed(int shade = 0)
+        {
+            await WaitUntil(() => worker.NeedsFrame);
+            return worker.Offer([(byte)++id], [shade], id, id);
+        }
+        try
+        {
+            await Feed();
+            await WaitUntil(() => fake.Calls == 1 && worker.NeedsFrame);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await Feed();
+            await WaitUntil(() => fake.Calls == 2);
+            var first = fake.LastInput!;
+            var act = first.Intervene!;
+            var begin = act(new("begin") { Intent = new("Look", "Gate open", false) }, fake.LastToken);
+            await Feed();
+            var start = (await begin).View.FrameId;
+            Assert.True(worker.ControlsInput);
+            fake.Now = 7;
+            foreach (var seconds in new[] { 90, 0, 300 })
+            {
+                var refresh = first.RefreshWithHold!(seconds, fake.LastToken);
+                await Feed();
+                Assert.True((await refresh).HoldRemainingSeconds >= 293);
+                Assert.True(worker.ControlsInput);
+            }
+            await Assert.ThrowsAsync<ArgumentException>(() => act(new("click_at", Dx: 0, Dy: 300), fake.LastToken));
+            foreach (var step in new GameStep[] { new("burst") { Actions = [new("w", 80)] },
+                new("click_at", Dx: 450, Dy: 210) { Intent = new("Open", null, false) } })
+            {
+                var pending = act(step, fake.LastToken);
+                Assert.True(worker.NeedsStep);
+                var batch = worker.TakeStep([0], [], id)!;
+                if (step.Op == "click_at")
+                {
+                    Assert.Equal(step, batch.Pointer);
+                    Assert.Equal(["LMB"], batch.Actions[0].Keys);
+                    Assert.Equal(ActionSlice.Empty, batch.Actions[^1]);
+                }
+                worker.Commit(new() { ["observation_index"] = id, ["advisor_step_id"] = batch.Id,
+                    ["action_status"] = "executed", ["action_completed_at_unix"] = id + .1 });
+                await Feed();
+                Assert.Equal(id, (await pending).Executed);
+                Assert.True(worker.ControlsInput);
+            }
+            var resultFrame = id;
+            fake.Gate.SetException(new HttpRequestException("offline"));
+            await WaitUntil(() => worker.NeedsFrame);
+            Assert.True(worker.ControlsInput);
+            Assert.Equal("error", worker.Status.Phase);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => act(new("f"), default));
+            fake.Now = 400;
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+            Assert.True(worker.ControlsInput);
+            Assert.True(worker.Status.AdvisorInControl && worker.Status.ControlExpired);
+            fake.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await Feed();
+            await WaitUntil(() => fake.Calls == 3);
+            var resumed = fake.LastInput!;
+            Assert.Equal(AdvisorPhase.Diagnose, resumed.Phase);
+            Assert.Equal(start, resumed.Control!.StartFrame);
+            Assert.True(resumed.Control.Expired);
+            Assert.Equal("Gate open", resumed.Control.ReleaseWhen);
+            Assert.Equal(2, resumed.Control.ExecutedBatches);
+            Assert.Equal("click_at", resumed.Control.LastInput!.Step.Op);
+            Assert.Equal(resultFrame, resumed.Control.After!.Id);
+            Assert.Equal(resultFrame - 1, resumed.Control.Before!.Id);
+            var late = resumed.Intervene!(new("f"), fake.LastToken);
+            Assert.False(worker.NeedsStep);
+            await Feed();
+            Assert.NotNull((await late).Rejected);
+            var restart = resumed.Intervene(new("begin"), fake.LastToken);
+            await Feed();
+            Assert.Null((await restart).Rejected);
+            Assert.Equal(300, worker.WaitRemainingSeconds);
+            fake.Answer = request with { RequestDiagnosis = false, Hint = "Unreleased" };
+            fake.Gate.SetResult();
+            Assert.Null(await Feed());
+            await WaitUntil(() => fake.Calls == 4 && worker.NeedsFrame);
+            Assert.True(worker.ControlsInput);
+            Assert.Equal(start, fake.LastInput!.Control!.StartFrame);
+            fake.Answer = request with { RequestDiagnosis = false, Hint = send ? "Go" : "", ReleaseControl = "Open" };
+            await Feed();
+            await WaitUntil(() => fake.Calls == 5 && worker.NeedsFrame);
+            Assert.Null(await Feed(250));
+            Assert.True(worker.ControlsInput);
+            await Feed(250);
+            await WaitUntil(() => fake.Calls == 6 && worker.NeedsFrame);
+            var hint = await Feed(250);
+            Assert.Equal(send ? "Go" : null, hint?.Text);
+            Assert.False(worker.ControlsInput);
+            if (hint is not null) worker.Acknowledge(hint);
+            Assert.Equal(0, worker.WaitRemainingSeconds);
+        }
+        finally
+        {
+            worker.Stop();
+            await worker.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+    }
+
     /// <summary>同名步骤跨局或任务切换时，不得借用另一次运行的落点。</summary>
     [Fact]
     public void RecallTransitionUsesTheEarlierTaskAndOriginalFrames()

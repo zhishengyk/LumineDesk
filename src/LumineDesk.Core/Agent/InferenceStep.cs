@@ -29,6 +29,9 @@ public sealed class InferenceStep
     /// <summary>随会话释放的助手。推理线程不等待观察结果。</summary>
     private readonly SupervisorSession? _supervisor;
 
+    /// <summary>让输入线程逐片拦下接管之前已经排队的实时动作。</summary>
+    internal bool AdvisorControlsInput => _supervisor?.ControlsInput == true;
+
     /// <summary>让执行线程在最后一刻复核操作授权。</summary>
     internal bool StepActive(string id) => _supervisor?.StepActive(id) == true;
 
@@ -92,7 +95,7 @@ public sealed class InferenceStep
             }
 
             // 等待期间仍完成本帧采集与观察。沿用中性批次释放按键，不向模型发送伪造的决策历史。
-            if (hint is null && (step is not null || _supervisor?.WaitRemainingSeconds > 0))
+            if (hint is null && (step is not null || AdvisorControlsInput || _supervisor?.WaitRemainingSeconds > 0))
             {
                 var idle = step?.Actions ?? ActionProtocol.EmptyBatch();
                 record["inference_finished_monotonic"] = _clock.Now;

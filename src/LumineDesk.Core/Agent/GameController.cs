@@ -93,6 +93,15 @@ public sealed partial class GameController : IDisposable
     /// <summary>开启或解除鼠标范围限制。</summary>
     public void SetCursorClip(bool enabled) => _window.SetCursorClip(enabled);
 
+    /// <summary>快速单击在同一输入线程先移动再复核。任何一次检查失败都不发按键。</summary>
+    internal bool PreparePointer(int x, int y, string? op) => op switch
+    {
+        "point" => TryPoint(x, y, false),
+        "click_at" => TryPoint(x, y, false) && TryPoint(x, y, true),
+        "click" or "drag" or "right_drag" => TryPoint(x, y, true),
+        _ => false,
+    };
+
     /// <summary>仍在原游戏且无人接管时，才可定位或确认游戏内的可见指针。</summary>
     internal bool TryPoint(int x, int y, bool verifyOnly)
     {

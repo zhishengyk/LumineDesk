@@ -10,7 +10,8 @@ namespace LumineDesk.Core.Agent;
 public sealed record SupervisorStatus(string Phase, bool ObserveOnly = false, string Objective = "",
     string Evidence = "", string Plan = "", string Hint = "", string Outcome = "",
     string Search = "", GuideSource[]? Sources = null, int Delivered = 0, bool MemoryError = false, int ReadCount = 0,
-    int SearchCount = 0, string Goal = "", string TrackedTask = "", double WaitRemainingSeconds = 0);
+    int SearchCount = 0, string Goal = "", string TrackedTask = "", double WaitRemainingSeconds = 0,
+    bool AdvisorInControl = false, bool ControlExpired = false);
 
 /// <summary>每次游戏会话独立的助手。停用、接管与上下文重置都丢掉整个旧工作者。</summary>
 public sealed class SupervisorSession : IAgentMonitor, IDisposable
@@ -86,7 +87,7 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
         _worker = null;
         if (old is not null)
         {
-            _last = old.Status with { Phase = "idle", WaitRemainingSeconds = 0 };
+            _last = old.Status with { Phase = "idle", WaitRemainingSeconds = 0, AdvisorInControl = false, ControlExpired = false };
         }
 
         old?.Stop();
@@ -122,6 +123,9 @@ public sealed class SupervisorSession : IAgentMonitor, IDisposable
 
     /// <summary>仅当前工作者可以临时让实时模型保持无输入。</summary>
     internal double WaitRemainingSeconds => _worker?.WaitRemainingSeconds ?? 0;
+
+    /// <summary>接管期跨越单次模型调用，过期仍阻断实时输入。</summary>
+    internal bool ControlsInput => _worker?.ControlsInput == true;
 
     /// <summary>只在当前帧仍符合工作者提交的现场时领取一次。沿用原游戏输入线程。</summary>
     internal SupervisorWorker.StepBatch? TakeStep(IFrameLease frame, IFrameEncoder encoder, int observationIndex)

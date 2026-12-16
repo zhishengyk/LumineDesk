@@ -14,7 +14,7 @@ internal sealed partial class SupervisorWorker
 
     /// <summary>只允许消费一次，记录画面前提和后续验证目标。</summary>
     private sealed record Ticket(AdvisorHint Hint, Sample Frame, double? WaitSeconds, double? ReviewAfter,
-        double? ReviewHold, InputReviewRequest? Review)
+        double? ReviewHold, InputReviewRequest? Review, bool ReleaseControl = false)
     {
         /// <summary>观察者在后台等回执。返回实际交接的帧或未交接原因，不占用推理线程。</summary>
         internal TaskCompletionSource<(Sample Frame, string? Error, bool Requested)> Receipt { get; } =
@@ -23,7 +23,7 @@ internal sealed partial class SupervisorWorker
 
     /// <summary>显式要求的等待区间。只有复查等待随下一轮观察结束而提前释放。</summary>
     private sealed record WaitWindow(double Start, double End, bool ForReview = false, bool ForStep = false,
-        TaskCompletionSource<double>? Released = null);
+        TaskCompletionSource<double>? Released = null, AdvisorControl? Control = null);
 
     /// <summary>每次诊断或临时接管的输入暂停上限。继续占用需要助手主动续期。</summary>
     private const double InspectionSeconds = 5 * 60;
@@ -200,6 +200,7 @@ internal sealed partial class SupervisorWorker
     internal SupervisorStatus Status => _status with
     {
         Delivered = Volatile.Read(ref _delivered), WaitRemainingSeconds = WaitRemainingSeconds,
+        AdvisorInControl = ControlsInput, ControlExpired = _inspection is { Control: not null } control && control.End <= _context.Clock.Now,
     };
 
     /// <summary>仅在建议通过场景校验后写入。使用单调时间，不受系统时间校正影响。</summary>
@@ -208,7 +209,10 @@ internal sealed partial class SupervisorWorker
     /// <summary>助手明确要求停下并取新图时的临时等待。与已交接的普通等待和复查独立。</summary>
     private volatile WaitWindow? _inspection;
 
-    /// <summary>工作者取消或计时到期后，下一帧立即回到正常推理。</summary>
+    /// <summary>动作到期只撤销操作能力，保持空输入直到显式交还或工作者终止。</summary>
+    internal bool ControlsInput => !_stop.IsCancellationRequested && _inspection?.Control is not null;
+
+    /// <summary>只报告真实有效期。是否允许恢复实时输入单独由 ControlsInput 表示。</summary>
     internal double WaitRemainingSeconds
     {
         get
@@ -296,14 +300,14 @@ internal sealed partial class SupervisorWorker
                 _transitionFrame = frameId;
                 _probeBytes = _sampleBytes = 0;
                 // 暂停中由操作触发的过场仍使旧帧失效，但允许原助手重新取图核验。
-                if (returned && !(_inspection is { ForStep: true } held && held.End > _context.Clock.Now))
+                if (returned && !ControlsInput && !(_inspection is { ForStep: true } held && held.End > _context.Clock.Now))
                     CancelReview();
             }
             return null;
         }
         _probeBytes = _sampleBytes = 0;
-        // 本轮已经交给推理线程处理。即便校验失败也要恢复，后续的等待由新请求单独设置。
-        _inspection = null;
+        // 普通诊断按原流程结束。逐步接管在交还的现场校验通过之前仍独占输入。
+        if (!ControlsInput) _inspection = null;
         if (signature.Length == 0 || signature.Length != ticket.Frame.Signature.Length)
         {
             ticket.Receipt.TrySetResult((sample, "画面签名不可用，建议未送达。", false));
@@ -320,6 +324,16 @@ internal sealed partial class SupervisorWorker
         {
             ticket.Receipt.TrySetResult((sample, "交接前画面已改变，建议未送达。", false));
             return null;
+        }
+
+        if (ticket.ReleaseControl)
+        {
+            _inspection = null;
+            if (ticket.Hint.Text.Length == 0 && ticket.Review is null)
+            {
+                ticket.Receipt.TrySetResult((sample, null, false));
+                return null;
+            }
         }
 
         if (ticket.WaitSeconds is { } seconds)
@@ -489,7 +503,7 @@ internal sealed partial class SupervisorWorker
                 }
                 finally
                 {
-                    _inspection = null;
+                    if (!ControlsInput) _inspection = null;
                     // 交接后有可能已经安排了下一次复查。只释放进入本轮时的复查，保留新的计时和普通等待。
                     if (prior is { ForReview: true } && ReferenceEquals(prior, _wait)) _wait = null;
                 }
@@ -591,6 +605,7 @@ internal sealed partial class SupervisorWorker
         var first = _firstFrame ??= frame.Id;
         var snapshot = History.Snapshot(history, frame.Id, first, frame.At);
         var started = _context.Clock.Now;
+        var lease = new StepLease();
         // 更新当前图时同步刷新历史和建议的参考签名，旧画面不再参与场景比较。
         async Task<AdvisorView> Refresh(CancellationToken cancel)
         {
@@ -602,26 +617,44 @@ internal sealed partial class SupervisorWorker
                 WaitRemainingSeconds, Math.Round(Math.Max(0, _context.Clock.Now - started), 2));
         }
 
+        // 显式看新图或检索引发的刷新不沿用上一步鼠标位置。动作自己的结果图仍可核验 point。
+        Task<AdvisorView> Inspect(CancellationToken cancel)
+        {
+            if (lease.Closed) throw new InvalidOperationException("This review has ended.");
+            lease.Point = null;
+            return Refresh(cancel);
+        }
+
         // 只停本局输入并读新图，不携带旧画面上的任何操作。时限从工具调用时开始。
         Task<AdvisorView> RefreshWithHold(double seconds, CancellationToken cancel)
         {
             token.ThrowIfCancellationRequested();
             cancel.ThrowIfCancellationRequested();
+            if (lease.Closed) throw new InvalidOperationException("This review has ended.");
             var now = _context.Clock.Now;
             if (seconds < 0 || !double.IsFinite(now + seconds)) throw new ArgumentOutOfRangeException(nameof(seconds));
-            _inspection = seconds == 0 ? null : new(now, now + seconds);
+            // 普通取景与接管分开。刷新使旧指针失效，续时不缩短现有期限，也不能复活过期命令。
+            if (_inspection is { Control: not null } active)
+            {
+                lease.Point = null;
+                if (seconds > 0 && active.End > now)
+                    _inspection = active with { End = Math.Max(active.End, now + seconds) };
+            }
+            else _inspection = seconds == 0 ? null : new(now, now + seconds);
             return Refresh(cancel);
         }
 
         var lastDelivery = history.FindLast(n => n.Run == History.Run && n.State == "attempt");
         var stepDeliveries = Volatile.Read(ref _delivered) - _deliveredBeforeStep;
-        var reviewPhase = stepDeliveries > 0 && lastDelivery?.Outcome == "pending"
+        var control = _inspection is { Control: { } owner } window
+            ? owner with { Expired = window.End <= started, ElapsedSeconds = Math.Max(0, started - owner.StartedAt) } : null;
+        var reviewPhase = control is not null ? AdvisorPhase.Diagnose : stepDeliveries > 0 && lastDelivery?.Outcome == "pending"
             ? AdvisorPhase.Verify : _diagnosisRequested || resuming ? AdvisorPhase.Diagnose : AdvisorPhase.Watch;
         var currentTask = History.Track(null, token);
         // 只给真正的受阻诊断创建本轮能力，普通观察和核验均不可操作。
         var canStep = !resuming && reviewPhase == AdvisorPhase.Diagnose && _context.CanAppend && _settings.Enabled &&
             _settings.AllowTimedWait && _settings.AllowIntervention;
-        var lease = new StepLease();
+        // 只允许本次诊断调用。跨轮保留现场记录，不沿用指针或任务委托。
         Task<StepReceipt> Step(GameStep request, CancellationToken cancel) =>
             PerformStepAsync(request, lease, frame, Refresh, cancel);
         var focus = ActiveTask(history);
@@ -629,7 +662,7 @@ internal sealed partial class SupervisorWorker
             ? PriorTransition(history, currentTask.Length > 0 ? currentTask : _unverifiedStep?.StepText ?? "", focus?.Name)
             : null;
         var input = new AdvisorInput(_context.Game, _context.Goal, frame.Jpeg, snapshot,
-            _prefetch, frame.Id, frame.At, _settings.SearchEnabled ? _context.Search : null, Refresh,
+            _prefetch, frame.Id, frame.At, _settings.SearchEnabled ? _context.Search : null, Inspect,
             _context.CanAppend, _context.CanReplan, currentTask, History.Prerequisite,
             History.Unread(snapshot),
             history.FindLast(n => n.Run == History.Run && n.State != "attempt"),
@@ -644,8 +677,10 @@ internal sealed partial class SupervisorWorker
             focus, _board, canStep ? Step : null, resuming, priorTransition,
             DiagnosisPaused: reviewPhase == AdvisorPhase.Diagnose &&
                 _inspection is { Released.Task.IsCompletedSuccessfully: true } pause && pause.End > _context.Clock.Now,
-            BoardHistory: _boardHistory);
-        var result = await AssessCurrentAsync(input, token);
+            BoardHistory: _boardHistory, Control: control);
+        Assessment? result;
+        try { result = await AssessCurrentAsync(input, token); }
+        finally { lease.Closed = true; }
         if (result is null) return 0;
         token.ThrowIfCancellationRequested();
         _previousReviewSeconds = Math.Round(Math.Max(0, _context.Clock.Now - started), 2);
@@ -659,6 +694,9 @@ internal sealed partial class SupervisorWorker
         var stepChanged = trackedTask != input.TrackedTask || History.Prerequisite != input.Prerequisite;
         CommitBoard(input, result, trackedTask);
         // 切错任务同样会使步骤文字变化，不能因此吞掉助手明确要求的失败复诊。
+        var releasing = ControlsInput && !string.IsNullOrWhiteSpace(result.ReleaseControl) &&
+            !string.IsNullOrWhiteSpace(result.Evidence);
+        var continuing = ControlsInput && !releasing;
         _diagnosisRequested = result.RequestDiagnosis && reviewPhase != AdvisorPhase.Diagnose &&
             (reviewPhase != AdvisorPhase.Verify || result.Outcome == "failed" ||
                 result.Outcome == "success" && result.State != "complete" && _settings.AllowIntervention && _settings.AllowTimedWait);
@@ -666,7 +704,7 @@ internal sealed partial class SupervisorWorker
             _reportedStall = new(frame.Id, frame.At, result.Evidence);
         else if (reviewPhase == AdvisorPhase.Watch || stepChanged ||
             reviewPhase == AdvisorPhase.Verify && result.Outcome != "unknown" ||
-            reviewPhase == AdvisorPhase.Diagnose && string.IsNullOrWhiteSpace(result.Hint))
+            reviewPhase == AdvisorPhase.Diagnose && !continuing && string.IsNullOrWhiteSpace(result.Hint))
             _reportedStall = null;
         if (stepChanged)
         {
@@ -696,10 +734,11 @@ internal sealed partial class SupervisorWorker
         var review = _settings.AllowTimedWait && wait is null && result.ReviewHoldSeconds is null &&
             result.ReviewOnInput is { Key.Length: > 0, HoldSeconds: >= 0 and < double.PositiveInfinity } requested &&
             KeyNames.TryCanonical(requested.Key, out var key) ? requested with { Key = key } : null;
-        if (_context.CanAppend && (wait is not null || review is not null || !string.IsNullOrWhiteSpace(result.Hint)))
+        if (ControlsInput) wait = null;
+        if (_context.CanAppend && !continuing && (releasing || wait is not null || review is not null || !string.IsNullOrWhiteSpace(result.Hint)))
         {
             var hint = new AdvisorHint(result.Hint, _context.CanReplan && result.Replan, result.TurnId);
-            ticket = new Ticket(hint, frame, wait, result.NextObservationSeconds, result.ReviewHoldSeconds, review);
+            ticket = new Ticket(hint, frame, wait, result.NextObservationSeconds, result.ReviewHoldSeconds, review, releasing);
             Interlocked.Exchange(ref _pending, ticket);
         }
 
@@ -739,6 +778,7 @@ internal sealed partial class SupervisorWorker
         // 单纯观察的间隔从最后一张实际画面起算。交接与复查仍从游戏收到建议之后起算。
         if (ticket is null)
         {
+            if (continuing) return result.NextObservationSeconds ?? 0;
             if (_diagnosisRequested)
             {
                 _pauseNextDiagnosis = result.PauseForDiagnosis && _settings.Enabled && _settings.AllowTimedWait && _context.CanAppend;
@@ -755,7 +795,7 @@ internal sealed partial class SupervisorWorker
                 reason is null ? "delivered" : requestedByClient ? "unconfirmed" : "notSent", reason);
         if (reason is not null)
         {
-            _reportedStall = null;
+            if (!ControlsInput) _reportedStall = null;
             history.Add(new(result.Objective, reason, result.Hint, "", "", "unknown", "undelivered",
                 delivered.At, delivered.Id, History.Run, TurnId: result.TurnId, SourceFrameId: frame.Id, SourceAt: frame.At));
             Persist(history.Count, history[^1], token);

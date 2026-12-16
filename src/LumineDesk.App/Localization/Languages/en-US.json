@@ -6,6 +6,8 @@
       "timedWait": "Allow timed waits while the assistant observes",
       "spatialMemory": "Recall similar places (requires a remote vision model)",
       "intervene": "Allow step-by-step help when stuck (movement, camera, interaction, menus and clicks)",
+      "inControl": "Assistant in control. Lumine input is paused.",
+      "controlExpired": "Waiting for a fresh view after timeout. Lumine input remains paused.",
       "timeLeft": "Seconds left in wait ",
       "title": "Task assistant",
       "enable": "Enable task assistant",

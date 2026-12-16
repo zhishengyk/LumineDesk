@@ -11,6 +11,28 @@ namespace LumineDesk.Core.Tests.Agent;
 /// <summary>游戏控制器：输入执行、焦点处理与取帧。</summary>
 public class GameControllerTests
 {
+    /// <summary>单次调用先移动再复核，失败就不进入输入路径，原 click 不能补定位。</summary>
+    [Theory]
+    [InlineData("click_at", true, true, true, "mv")]
+    [InlineData("click_at", false, true, false, "m")]
+    [InlineData("click_at", true, false, false, "mv")]
+    [InlineData("click", true, false, false, "v")]
+    [InlineData("unknown", true, true, false, "")]
+    public void DirectClickChecksPointerBeforePress(string op, bool move, bool verify, bool expected, string calls)
+    {
+        using var env = new TestEnvironment(new() { ActionDurationSeconds = 0 });
+        var trace = "";
+        env.Window.OnPoint = (x, y, check) =>
+        {
+            Assert.Equal((420, 310), (x, y));
+            trace += check ? "v" : "m";
+            return check ? verify : move;
+        };
+        Assert.Equal(expected, env.Game.PreparePointer(420, 310, op));
+        Assert.Equal(calls, trace);
+        Assert.Empty(env.Input.Events);
+    }
+
     /// <summary>覆盖背包、商店、购回、修理行、游戏中央、边缘及无从核对的指针。</summary>
     [Theory]
     [InlineData(982, 648, false)]

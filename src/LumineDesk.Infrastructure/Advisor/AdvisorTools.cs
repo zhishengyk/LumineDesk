@@ -274,7 +274,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         if (!CanInspect) return Refresh;
         var tool = Refresh.DeepClone();
         tool["function"]!["parameters"]!["properties"]!["holdSeconds"] = JsonNode.Parse("""
-            {"type":"number","minimum":0,"description":"Optional. If the scene changes before advice arrives, pause inputs now and inspect a fresh frame. Gameplay continues. Budget for your response using previousReviewSeconds. Input resumes on response, error or expiry. Zero releases this inspection only."}
+            {"type":"number","minimum":0,"description":"Optional. If the scene changes before advice arrives, pause inputs now and inspect a fresh frame. Gameplay continues. Budget for your response using previousReviewSeconds. During game_step control, a positive value extends the deadline. Zero only releases an ordinary inspection."}
             """);
         return tool;
     }
@@ -471,7 +471,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             skillNames = AvailableSkills.Length > 0 ? AvailableSkills.Select(s => s.Name) : null,
             recalledEntry = entry?.Id, unsentPlan = UnsentPlan, input.WaitRemainingSeconds,
             hasStepMemory = input.StepMemory is not null, hasSessionMemory = input.SessionMemory is not null,
-            boardCount = input.Board?.Length, canStep = CanStep, input.Resuming, input.DiagnosisPaused,
+            boardCount = input.Board?.Length, canStep = CanStep, input.Resuming, input.DiagnosisPaused, controlStartFrame = input.Control?.StartFrame, controlExpired = input.Control?.Expired,
             experienceCount = ExperienceCount,
             input.StepDeliveries, input.InputReview, stepPassages = StepPassages?.Length ?? 0,
             hasUnverifiedStep = IsCommunity && CanSearch && input.UnverifiedStep is not null &&
@@ -512,6 +512,9 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         if (send && Continuous && (input.Phase != AdvisorPhase.Diagnose || !input.CanAppend ||
             string.IsNullOrWhiteSpace(value.Evidence) || string.IsNullOrWhiteSpace(value.Expected)))
             throw new ArgumentException("Only a diagnosis with evidence and an expected result may send advice.");
+        // 只有真实工具调用能主动交还，普通 JSON、记录和错误均保留当前控制权。
+        var release = CanStep && _control is not null && (send || observe) &&
+            !string.IsNullOrWhiteSpace(value.Evidence) ? data["releaseControl"]?.GetValue<string>()?.Trim() : null;
         var text = send ? value.Message?.Trim() ?? "" : "";
         if (send && (text.Length == 0 || text.Contains("<|") || text.Contains("|>") ||
             text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'))))
@@ -553,7 +556,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
         Log(send ? "submitted" : "observed", new { state, outcome, value.Objective, message = text,
             taskUpdate = update, sourceIds = adopted, citations, value.Expected, nextObservationSeconds = after,
             phase = input.Phase.ToString(), requestDiagnosis = diagnose, continueHelp, pauseForDiagnosis,
-            goalChange, goalUpdate, focusUpdate, reviewHoldSeconds, reviewOnInput });
+            goalChange, goalUpdate, focusUpdate, reviewHoldSeconds, reviewOnInput, releaseControl = release, controlStartFrame = _control?.Frame });
         return new(state, value.Objective ?? "", value.Evidence ?? "", value.Plan ?? "", text,
             value.Expected ?? "", outcome, value.NextRead, _priorReads + (_history?.Reads ?? 0),
             send && (value.Replan ?? true), _sources.ToArray(), _webCalls + _localCalls, after,
@@ -561,7 +564,7 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
             Lookup: _lookup ?? _viewedPassages, StepMemory: value.StepMemory, SessionMemory: value.SessionMemory,
             ReviewOnInput: reviewOnInput, RequestDiagnosis: diagnose, GoalUpdate: goalUpdate, FocusUpdate: focusUpdate,
             Board: _boardChanges, PauseForDiagnosis: pauseForDiagnosis,
-            BoardEdits: _boardEdits.Count > 0 ? _boardEdits.ToArray() : null);
+            BoardEdits: _boardEdits.Count > 0 ? _boardEdits.ToArray() : null, ReleaseControl: release);
     }
 
     /// <summary>仅独立调用才能请求等待，普通答复中的同名字段无效。</summary>
@@ -631,8 +634,10 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 }
                 else if (call.function.name == "wait_in_game")
                 {
-                    if (requests.Length == 1) return RequestWait(args);
-                    content = "Not scheduled. Review the results and call wait_in_game separately if needed.";
+                    if (_control is not null)
+                        content = "Lumine is paused. Use record_observation with nextObservationSeconds to wait under control.";
+                    else if (requests.Length == 1) return RequestWait(args);
+                    else content = "Not scheduled. Review the results and call wait_in_game separately if needed.";
                 }
                 else if (call.function.name == "record_observation")
                 {
@@ -641,7 +646,9 @@ internal sealed partial class AdvisorTools(SupervisorSettings settings, AdvisorI
                 }
                 else if (call.function.name == "send_to_lumine")
                 {
-                    if (Continuous && (string.IsNullOrWhiteSpace(args["evidence"]?.GetValue<string>()) ||
+                    if (_control is not null && string.IsNullOrWhiteSpace(args["releaseControl"]?.GetValue<string>()))
+                        content = "Nothing sent. Still in control. To hand back, include releaseControl with the visible reason; otherwise keep acting.";
+                    else if (Continuous && (string.IsNullOrWhiteSpace(args["evidence"]?.GetValue<string>()) ||
                         string.IsNullOrWhiteSpace(args["expected"]?.GetValue<string>())))
                         content = "Nothing sent. Include current evidence and an observable expected result or use record_observation.";
                     else if (requests.Length == 1) return Finish(args, true);

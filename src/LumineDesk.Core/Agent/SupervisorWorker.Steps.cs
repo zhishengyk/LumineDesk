@@ -29,11 +29,11 @@ internal sealed partial class SupervisorWorker
         if (result.BoardEdits is { Length: > 0 } edits) _boardHistory = _boardHistory.AddRange(edits);
     }
 
-    /// <summary>单轮授权。模型需先取得静止画面，不能沿用上次诊断或普通暂停。</summary>
+    /// <summary>只保存单次诊断的调用权限和指针。持续接管属于工作者。</summary>
     private sealed class StepLease
     {
-        /// <summary>必须与工作者持有的临时暂停是同一份。</summary>
-        internal WaitWindow? Window;
+        /// <summary>拒绝已结束诊断滞留的委托。</summary>
+        internal volatile bool Closed;
 
         /// <summary>只能由紧接上一次成功定位的步骤使用一次。</summary>
         internal GameStep? Point;
@@ -185,39 +185,48 @@ internal sealed partial class SupervisorWorker
         var burst = step.Op == "burst";
         if (!burst && step.Actions is not null) throw new ArgumentException("Unexpected action list.");
         var now = _context.Clock.Now;
-        var ready = lease.Window is { } last && ReferenceEquals(last, _inspection) && last.End > now;
+        if (lease.Closed) throw new InvalidOperationException("This review has ended.");
+        var active = _inspection;
+        var owner = active?.Control;
+        var ready = owner is not null && active!.End > now;
         var observe = step is { Op: "begin", Amount: 0, Dx: 0, Dy: 0 };
         var click = step is { Op: "click", Amount: 0, Dx: 0, Dy: 0 };
+        var direct = step is { Op: "click_at", Amount: 0, Dx: >= 1 and <= 999, Dy: >= 1 and <= 999 };
         var drag = step.Op is "drag" or "right_drag";
         var consume = click || drag;
-        var pointer = consume ? lease.Point : step.Op == "point" ? step : null;
+        var pointer = consume ? lease.Point : step.Op == "point" || direct ? step : null;
         lease.Point = null;
+        if (owner is not null && !ready && !observe)
+            return new(await refresh(token), null, "Input remains paused. Use begin again for a fresh view.", owner with { Expired = true });
         if (consume && (pointer is null || !ready))
-            return new(await refresh(token), null, "No verified position. Use point first.");
-        ActionSlice[]? actions = observe ? null : drag ? Drag(pointer!, step) : click
+            return new(await refresh(token), null, "No verified position. Use point first.", owner);
+        ActionSlice[]? actions = observe ? null : drag ? Drag(pointer!, step) : click || direct
             ? [new(0, 0, 0, ["LMB"]), ActionSlice.Empty] : Slices(step);
-        // 每次调用都要主动续期。网络超时期间不持续占用游戏。
-        lease.Window = _inspection = new(now, now + InspectionSeconds, ForStep: true);
+        // 独立短动作临时占用。逐步接管持续到明确交还，短动作、取图和网络中断均不隐式交还。
+        var standalone = burst && owner is null;
+        if (!standalone) owner ??= new(frame.Id, now);
+        _inspection = new(now, Math.Max(now + InspectionSeconds, ready ? active!.End : now),
+            ForStep: true, Control: owner);
         if (observe || !ready && !burst)
         {
-            await Task.Delay(650, token);
-            return new(await refresh(token), null, observe ? null : "No active pause. Prepared a new view only.");
+            if (!ready) await Task.Delay(650, token);
+            var view = await refresh(token);
+            if (active?.Control is null) owner = owner! with { StartFrame = view.FrameId };
+            if (observe && step.Intent is { ReleaseWhen.Length: > 0 } intent &&
+                (owner!.ReleaseWhen is null || intent.ReviseRelease))
+                owner = owner with { ReleaseWhen = intent.ReleaseWhen };
+            _inspection = _inspection with { Control = owner };
+            return new(view, null, observe ? null : "Prepared a new view only. Check it before acting.", owner);
         }
         try
         {
-            // 直接调用短动作也先排空在途输入。保留决策原帧，不能用新帧替换后绕过现场校验。
-            if (burst && !ready) await Task.Delay(650, token);
+            if (standalone) await Task.Delay(650, token);
             return await ExecuteStepAsync(step, lease, frame, refresh, token, actions!,
                 consume ? pointer! with { Op = step.Op } : pointer);
         }
         finally
         {
-            // 短动作连同执行失败都要归还，不等助手再次推理。保留已安排的独立等待。
-            if (burst)
-            {
-                if (ReferenceEquals(_inspection, lease.Window)) _inspection = null;
-                lease.Window = null;
-            }
+            if (standalone) _inspection = null;
         }
     }
 
@@ -228,15 +237,34 @@ internal sealed partial class SupervisorWorker
     {
         token.ThrowIfCancellationRequested();
         var command = new StepRequest(new(Guid.NewGuid().ToString("N"), actions, pointer), frame, token);
+        // 在发出操作前记录未确认状态。即使回执或后续取图中断，重试也只读取现场。
+        var intent = step.Intent;
+        var input = new SceneInput(frame.Id, step with { Intent = null }, intent?.Expected ?? "", null, "Unconfirmed");
+        if (_inspection is { Control: { } owner } current)
+            _inspection = current with { Control = owner with { LastInput = input,
+                Before = new(frame.Id, frame.At, frame.Jpeg), After = null, ResultFrame = null } };
         _step = command;
         int? executed;
         try { executed = await command.Done.Task.WaitAsync(TimeSpan.FromSeconds(6), token); }
         catch (TimeoutException) { executed = null; }
         finally { _step = null; }
+        var rejected = executed is null ? "Scene changed, pointer unavailable or execution unconfirmed. Check this frame." : null;
+        if (_inspection is { Control: { } prior } held)
+        {
+            var change = executed.HasValue && intent is { ReleaseWhen.Length: > 0 } &&
+                (prior.ReleaseWhen is null || intent.ReviseRelease);
+            _inspection = held with { Control = prior with {
+                ExecutedBatches = prior.ExecutedBatches + (executed.HasValue ? 1 : 0),
+                ReleaseWhen = change ? intent!.ReleaseWhen : prior.ReleaseWhen,
+                LastInput = input with { Executed = executed, Rejected = rejected } } };
+        }
         if (executed.HasValue && step.Op == "point") lease.Point = step;
         if (step.Op != "burst")
-            await Task.Delay(step.Op is "f" or "m" or "j" or "esc" or "click" or "drag" or "right_drag" or "tab" ? 700 : 300, token);
+            await Task.Delay(step.Op is "f" or "m" or "j" or "esc" or "click" or "click_at" or "drag" or "right_drag" or "tab" ? 700 : 300, token);
         var after = await refresh(token);
-        return new(after, executed, executed is null ? "Scene changed, pointer unavailable or execution unconfirmed. Check this frame." : null);
+        if (_inspection is { Control: { } completed } window)
+            _inspection = window with { Control = completed with {
+                After = new(after.FrameId, after.At, after.Jpeg), ResultFrame = after.FrameId } };
+        return new(after, executed, rejected, _inspection?.Control);
     }
 }

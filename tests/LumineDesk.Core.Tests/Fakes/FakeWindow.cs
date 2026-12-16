@@ -60,6 +60,12 @@ public sealed class FakeWindow : IGameWindow
     /// <summary>测试控制的客户区指针位置，默认不可核实。</summary>
     public (int X, int Y)? Pointer { get; set; }
 
+    /// <summary>模拟移动或复核时窗口、光标发生变化，默认拒绝。</summary>
+    public Func<int, int, bool, bool>? OnPoint { get; set; }
+
+    /// <inheritdoc />
+    public bool TryPoint(int x, int y, bool verifyOnly) => OnPoint?.Invoke(x, y, verifyOnly) == true;
+
     /// <inheritdoc />
     public (int X, int Y)? CursorPosition() => Pointer;
 

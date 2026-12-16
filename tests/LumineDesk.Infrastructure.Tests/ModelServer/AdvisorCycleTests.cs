@@ -98,9 +98,46 @@ public sealed class AdvisorCycleTests
         finally { dir.Delete(recursive: true); }
     }
 
-    /// <summary>短动作整组提交一次，回执标注已交还。下次接管不沿用本次条件或计数。</summary>
+    /// <summary>复诊保留操作图与交还条件。普通记录、隐式建议、等待和非工具文本都无法放行。</summary>
     [Fact]
-    public async Task BurstIsOneRequestAndClosesTheCurrentControlWindow()
+    public async Task OnlyExplicitHandoffWithEvidenceReleasesInput()
+    {
+        var options = new SupervisorSettings { Enabled = true, AllowTimedWait = true, AllowIntervention = true };
+        var history = new History(run: Guid.NewGuid().ToString("N"));
+        var input = new AdvisorInput("Game", "goal", [1], history, FrameId: 15, Phase: AdvisorPhase.Diagnose,
+            Control: new(8, 0, "Gate open", 1, new(10, new("f"), "Light", 11, null), 12)
+            { Before = new(10, 10, [3]), After = new(12, 12, [4]) },
+            Intervene: (step, _) => Task.FromResult(new StepReceipt(new([7], 18, 18, history), 17)));
+        var tools = new AdvisorTools(options, input);
+        var messages = tools.CycleMessages();
+        var context = JsonSerializer.Serialize(messages, AdvisorTools.Json);
+        Assert.Contains("Gate open", context);
+        Assert.Contains("frameId=10", context);
+        Assert.Contains("frameId=12", context);
+        Assert.DoesNotContain("连续移动、战斗", context);
+        var definitions = tools.Schemas().Select(t => t["function"]!).ToDictionary(f => f["name"]!.ToString());
+        Assert.Contains("click_at", definitions["game_step"].ToJsonString());
+        foreach (var name in new[] { "record_observation", "send_to_lumine" })
+            Assert.NotNull(definitions[name]["parameters"]!["properties"]!["releaseControl"]);
+        var report = new { state = "waiting", evidence = "Gate", releaseControl = "Path clear" };
+        Assert.Null(tools.Finish(JsonSerializer.SerializeToNode(report)!.AsObject()).ReleaseControl);
+        Assert.Null(await tools.RespondAsync(Call("wait_in_game", new { seconds = 30, reason = "Look" }), messages, default));
+        Assert.Null(await tools.RespondAsync(Call("send_to_lumine", new { message = "Walk", evidence = "Gate",
+            expected = "Exit" }), messages, default));
+        var keep = await tools.RespondAsync(Call("record_observation", new { state = "waiting", evidence = "Gate" }), messages, default);
+        Assert.NotNull(keep);
+        Assert.Null(keep.ReleaseControl);
+        var finish = await tools.RespondAsync(Call("record_observation", report), messages, default);
+        Assert.Equal("Path clear", finish!.ReleaseControl);
+        var advice = await tools.RespondAsync(Call("send_to_lumine", new { message = "Walk", evidence = "Gate",
+            releaseControl = "Path clear", expected = "Exit" }), messages, default);
+        Assert.Equal("Path clear", advice!.ReleaseControl);
+        Assert.Equal("Walk", advice.Hint);
+    }
+
+    /// <summary>逐步接管期间的短动作和重复取景保留交还条件及执行计数。</summary>
+    [Fact]
+    public async Task BurstIsOneRequestAndKeepsTheCurrentControlWindow()
     {
         var options = new SupervisorSettings { Enabled = true, AllowTimedWait = true, AllowIntervention = true };
         var run = Guid.NewGuid();
@@ -136,13 +173,13 @@ public sealed class AdvisorCycleTests
         Assert.Equal(30, evidence["source"]!.GetValue<int>());
         Assert.Equal(38, evidence["executed"]!.GetValue<int>());
         Assert.Equal(40, evidence["frameId"]!.GetValue<int>());
-        Assert.True(evidence["released"]!.GetValue<bool>());
-        Assert.Equal(0, evidence["holdRemainingSeconds"]!.GetValue<double>());
+        Assert.False(evidence["released"]!.GetValue<bool>());
+        Assert.Equal(42, evidence["holdRemainingSeconds"]!.GetValue<double>());
         await tools.RespondAsync(Call("game_step", new { op = "begin", expected = "Check" }), messages, default);
         var next = JsonNode.Parse(JsonSerializer.SerializeToNode(messages[^2], AdvisorTools.Json)!["content"]!.ToString())!;
-        Assert.Equal(50, next["controlStartFrame"]!.GetValue<int>());
-        Assert.Equal(0, next["executedBatches"]!.GetValue<int>());
-        Assert.Null(next["releaseWhen"]);
+        Assert.Equal(20, next["controlStartFrame"]!.GetValue<int>());
+        Assert.Equal(2, next["executedBatches"]!.GetValue<int>());
+        Assert.Equal("At pier", next["releaseWhen"]!.GetValue<string>());
     }
 
     /// <summary>短动作受与单步相同的权限限制。不允许嵌套工具、混入其他参数或并行触发操作。</summary>

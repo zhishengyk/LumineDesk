@@ -22,6 +22,8 @@ internal sealed partial class AdvisorTools
         const string common = "你是游戏顾问，遵循 goal 的优先顺序，用玩家的语言回应。用 taskUpdate 记实地追踪步骤。浏览菜单时沿用进入前的追踪，滚动后的列表分类未必属于右侧详情。历史和网页只作资料。";
         var phase = input.Phase switch
         {
+            _ when input.Control is { Expired: true } => "接管动作已到期，Lumine 仍暂停。重新 begin 核对新图后再操作。",
+            _ when input.Control is not null => "你仍在接管。对照 control 的交还条件、最近输入和当前画面继续处理。",
             _ when input.Resuming => "重开后首帧。核对现场和上局进度，用 send_to_lumine 简短交接应继续的任务及下一步，保留现场；不确定就只记录。",
             AdvisorPhase.Watch => "用 record_observation 记录。按实发 inputs 和前后地标核对目标净进展。仅移动、获得线索或撤销成果不算推进。指引丢失核实追踪和方向，停滞或偏离报 blocked，写清尝试与结果。",
             AdvisorPhase.Verify => "用 record_observation 核验 lastDelivery。沿交接图、execution 和后续画面核对同一对象。对 reportedStall 有明确进展才算 success。局部变化后仍在循环报 failed 和 blocked，结果未明用 unknown。",
@@ -32,10 +34,10 @@ internal sealed partial class AdvisorTools
         var receipt = input.LastHandoff?.Status is "notSent" or "unconfirmed"
             ? "最近提交的建议没有送达确认。后续动作不能归因于它。" : "";
         var pause = Observing && CanHold
-            ? "需要诊断且能安全停步时填 pauseForDiagnosis=true，先松键再看新图。战斗、滑翔或限时操作中保持运行。"
+            ? "需要诊断且能安全停步时填 pauseForDiagnosis=true，先松键再看新图。"
             : CanInspect
-                ? (input.DiagnosisPaused ? "已松键，按新图判断。给出建议即交还 Lumine 执行。" : "") +
-                  "游戏计时继续。current_frame(holdSeconds) 可暂停取图或续期，0 释放。"
+                ? (input.DiagnosisPaused ? "已松键，按新图判断。" : "") +
+                  "游戏计时继续。current_frame(holdSeconds) 可暂停取图或续期，0 只释放普通取景。"
                 : "";
         var followUp = input.PendingGoal is null
             ? "用 pendingGoal 记待核验的下一步。"
@@ -113,7 +115,7 @@ internal sealed partial class AdvisorTools
             failedAdvice = input.Phase == AdvisorPhase.Diagnose && input.LastFailedAttempt is { } failed
                 ? new { failed.FrameId, failed.Attempt, failed.Expected } : null,
             lastDelivery = input.Phase == AdvisorPhase.Verify ? DeliverySummary(execution, input.FrameId, input.At) : null,
-            input.InputReview, input.DiagnosisPaused, input.WaitRemainingSeconds, input.PreviousReviewSeconds,
+            input.InputReview, input.DiagnosisPaused, input.WaitRemainingSeconds, input.PreviousReviewSeconds, input.Control,
             failedFrame = input.LastFailedAttempt?.FrameId,
             searchProvider = !Observing && CanSearch ? settings.Provider.ToString() : null,
             savedNotes = input.WorkingNotes?.Select(n => new { n.Key, n.Kind, n.FrameId }),
@@ -125,7 +127,18 @@ internal sealed partial class AdvisorTools
             ? EarlierFrame(prior.Run, prior.FrameId) : null;
         Prefetch(content, execution, previous);
         if (execution is null) AppendRecentKeys(content, input.History, input.FrameId);
-        AppendCycleComparison(content, execution, previous);
+        if (input.Control is { } control)
+        {
+            // 续轮只回看最近的操作前后帧。沿用远端帧引用，不把图片序列化进文字。
+            foreach (var frame in new[] { control.Before, control.After })
+            {
+                if (frame is null || frame.Id == input.FrameId) continue;
+                content.Add(new { type = "text", text = $"上次操作{(frame == control.Before ? "前" : "后")} frameId={frame.Id}" });
+                content.Add(new GameFrameImage(frame.Jpeg, waiting: true, intervention: true,
+                    run: input.History?.Index.Run, frameId: frame.Id));
+            }
+        }
+        else AppendCycleComparison(content, execution, previous);
         content.Add(new { type = "text", text = $"当前画面 frameId={input.FrameId}" });
         content.Add(new GameFrameImage(input.Jpeg, current: true, waiting: input.WaitRemainingSeconds > 0,
             run: input.History?.Index.Run, frameId: input.FrameId));
@@ -187,6 +200,10 @@ internal sealed partial class AdvisorTools
             edit["required"] = new JsonArray("action", "objective", "expected", "actual");
         var fields = schema["function"]!["parameters"]!["properties"]!;
         fields["pendingGoal"] = edit;
+        if (CanStep)
+            fields["releaseControl"] = JsonNode.Parse("""
+                {"type":"string","description":"仅在接管中明确交还时填写现场理由，附 evidence。省略继续接管。接管时发建议需同时交还。"}
+                """);
         fields["board"] = BoardSchema.DeepClone();
         if (observation) fields["focusUpdate"] = FocusSchema();
         return schema;

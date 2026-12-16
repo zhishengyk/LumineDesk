@@ -165,7 +165,7 @@ public sealed class AgentLoop
                 }
             }
 
-            if (record.GetBool("advisor_step_cancelled"))
+            if (record.GetBool("advisor_step_cancelled") || record.GetBool("advisor_interrupted_lumine"))
             {
                 record["action_status"] = "interrupted";
                 return;
@@ -406,17 +406,18 @@ public sealed class AgentLoop
                     var stepId = activeRecord.GetString("advisor_step_id");
                     var pointX = activeRecord.GetInt("advisor_point_x");
                     var pointY = activeRecord.GetInt("advisor_point_y");
-                    var verifyPoint = activeRecord.GetString("advisor_pointer_op") is "click" or "drag" or "right_drag";
+                    var pointerOp = activeRecord.GetString("advisor_pointer_op");
+                    var live = activeRecord.GetString("inference_status") != "advisor_wait" && stepId is null;
                     executing = actionWorker.Submit(() =>
                     {
                         if (stepId is not null && (!_inference.StepActive(stepId) ||
-                            pointX is int x && pointY is int y && !_game.TryPoint(x, y, verifyPoint)))
+                            pointX is int x && pointY is int y && !_game.PreparePointer(x, y, pointerOp)))
                         {
                             timing["advisor_step_cancelled"] = true;
                             _game.ExecuteNoOp();
                             return;
                         }
-                        ExecuteBatch(next.Action, timing, successor, stepId is null ? continuity : null, nextRequestedAt, predictedLatency, stepId);
+                        ExecuteBatch(next.Action, timing, successor, live ? continuity : null, nextRequestedAt, predictedLatency, stepId, live);
                     });
                     activeRecord["action_status"] = "executing";
                     _monitor.OnActionStarted(activeRecord.GetInt("observation_index")!.Value, next.Action);
@@ -533,7 +534,7 @@ public sealed class AgentLoop
     /// <param name="nextRequestedAt">下一批请求的发出时刻。</param>
     /// <param name="predictedLatency">预测的推理延迟（秒）。</param>
     private void ExecuteBatch(IReadOnlyList<ActionSlice> action, JsonObject timing, PendingInference? nextResponse,
-        ActionContinuity? continuity, double nextRequestedAt, double predictedLatency, string? stepId)
+        ActionContinuity? continuity, double nextRequestedAt, double predictedLatency, string? stepId, bool live)
     {
         bool SuccessorReady()
         {
@@ -593,7 +594,7 @@ public sealed class AgentLoop
             timing["action_overrun_ms"] = Math.Max(0.0, durationMs - timing.GetDouble("action_target_duration_ms")!.Value);
         }
 
-        Func<bool> handoff = SuccessorReady;
+        Func<bool> handoff = () => !_inference.AdvisorControlsInput && SuccessorReady();
         Action<ActionSlice>? onSlice = null;
         if (continuity is not null)
         {
@@ -612,7 +613,7 @@ public sealed class AgentLoop
             };
             timing["action_continuity"] = trace;
             onSlice = slice => executed.Add(slice.ToJson());
-            handoff = () => continuity.Handoff(_game, action, nextResponse, nextRequestedAt, predictedLatency,
+            handoff = () => !_inference.AdvisorControlsInput && continuity.Handoff(_game, action, nextResponse, nextRequestedAt, predictedLatency,
                 focus, observation, trace, batchFinishedAt);
         }
 
@@ -622,7 +623,13 @@ public sealed class AgentLoop
         try
         {
             // 逐片复核助手权限。取消只结束本批，主动停止和焦点检查仍走原路径。
-            Func<bool>? continueInput = null;
+            // 接管前已发出的模型请求可能晚于 begin 返回，禁止它继续按键或延长上一批动作。
+            Func<bool>? continueInput = live ? () =>
+            {
+                if (!_inference.AdvisorControlsInput) return true;
+                timing["advisor_interrupted_lumine"] = true;
+                return false;
+            } : null;
             if (stepId is not null)
             {
                 var completed = 0;

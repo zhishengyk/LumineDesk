@@ -43,7 +43,7 @@ public sealed record AdvisorInput(string Game, string Goal, byte[] Jpeg, IAdviso
     PendingGoal? PendingGoal = null, TaskFocus? ActiveTask = null, SceneObject[]? Board = null,
     Func<GameStep, CancellationToken, Task<StepReceipt>>? Intervene = null, bool Resuming = false,
     EarlierTransition? PriorTransition = null, bool DiagnosisPaused = false,
-    IReadOnlyList<SceneChange>? BoardHistory = null);
+    IReadOnlyList<SceneChange>? BoardHistory = null, AdvisorControl? Control = null);
 
 /// <summary>同一任务曾经切换步骤的原始记录索引。仅标注变化，结果由模型回看判断。</summary>
 public sealed record EarlierTransition(string Run, string Step, int EntryFrame, int LastFrame,
@@ -63,16 +63,37 @@ public sealed record SceneInput(int Source, GameStep Step, string Expected, int?
 /// <summary>本步骤中一次对象版本、删除或执行回执。关联旧编号便于合并后追溯。</summary>
 public sealed record SceneChange(int Frame, string Kind, SceneObject Item, SceneInput? Receipt = null);
 
+/// <summary>工具提交的操作意图。执行编号、所据帧和结果帧由工作者填写。</summary>
+public sealed record StepIntent(string Expected, string? ReleaseWhen, bool ReviseRelease);
+
+/// <summary>单局接管的最近回执。仅在内存保留一对核验图，不序列化原始 JPEG。</summary>
+public sealed record AdvisorControl(int StartFrame, double StartedAt, string? ReleaseWhen = null,
+    int ExecutedBatches = 0, SceneInput? LastInput = null, int? ResultFrame = null, bool Expired = false,
+    double ElapsedSeconds = 0)
+{
+    /// <summary>最近一次请求依据的画面。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HistoryFrame? Before { get; init; }
+
+    /// <summary>本次请求完成后采集的第一张核验画面。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HistoryFrame? After { get; init; }
+}
+
 /// <summary>一次局部游戏操作。可选参数只描述本次移动时间、滚轮格数或相对视角。</summary>
 public sealed record GameStep(string Op, int Amount = 0, int Dx = 0, int Dy = 0)
 {
     /// <summary>只有 burst 能携带一层短动作。整个序列共用同一个现场校验、执行编号和回看帧。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public GameStep[]? Actions { get; init; }
+
+    /// <summary>只供接管回执记录，不属于动作协议或本地输入。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public StepIntent? Intent { get; init; }
 }
 
 /// <summary>执行编号来自已经提交的动作日志，View 是其后的现场，拒绝和取景都没有执行编号。</summary>
-public sealed record StepReceipt(AdvisorView View, int? Executed, string? Rejected = null);
+public sealed record StepReceipt(AdvisorView View, int? Executed, string? Rejected = null, AdvisorControl? Control = null);
 
 /// <summary>助手确认的一条任务线。保留独立的完成条件、最近进度、依据及可回查的局号和帧号。</summary>
 public sealed record TaskFocus(string Action, string Name, string Checkpoint, string FinishWhen,
@@ -152,7 +173,7 @@ public sealed record Assessment(string State, string Objective, string Evidence,
     InputReviewRequest? ReviewOnInput = null, ExperienceBook? ExperienceChanges = null,
     WorkingNote[]? WorkingNotes = null, bool RequestDiagnosis = false, PendingGoal? GoalUpdate = null,
     TaskFocus? FocusUpdate = null, SceneObject[]? Board = null, bool PauseForDiagnosis = false,
-    SceneChange[]? BoardEdits = null);
+    SceneChange[]? BoardEdits = null, string? ReleaseControl = null);
 
 /// <summary>持久化摘要。建议的 SourceFrameId 记录助手依据的最后一帧，FrameId 记录实际交接帧。两者都不保存图片。</summary>
 public sealed record ProgressNote(string Objective, string Evidence, string Plan, string Attempt,
